@@ -1,3 +1,9 @@
 node_modules/
 .DS_Store
 *.log
+
+# Build & test outputs
+dist/
+coverage/
+.vitest/
+*.local
