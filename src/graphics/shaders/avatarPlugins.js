@@ -13,7 +13,6 @@ import {
   mix,
   mod,
   modelViewMatrix,
-  mul,
   positionLocal,
   positionWorld,
   sign,
@@ -33,7 +32,7 @@ import { mainScene } from '../../engine/MainScene.js';
 
 // ── Avatar Face Atlas Plugin (4x4 face sprite sheet) ─────────────────────────
 
-const faceAtlasUV = Fn(([], builder) => {
+const faceAtlasUV = Fn((_inputs, builder) => {
   const atlasWidth = uniform(builder.material.uniforms.atlasWidth).onObjectUpdate(
     (obj) => obj.material.uniforms.atlasWidth
   );
@@ -49,7 +48,7 @@ const faceAtlasUV = Fn(([], builder) => {
   return vec2(col.mul(cellW).add(originalUVs.x.mul(cellW)), row.mul(cellH).add(originalUVs.y.mul(cellH))).toVar();
 })();
 
-const faceAtlasSample = Fn(([], builder) => {
+const faceAtlasSample = Fn((_inputs, builder) => {
   const texNode = uniformTexture(builder.material.map).onObjectUpdate((obj) => obj.material.map);
   const sampled = texture(texNode, varying(faceAtlasUV)).toVar('finalColor');
   sampled.rgb.mulAssign(color(builder.material.color));

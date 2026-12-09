@@ -55,6 +55,8 @@ class Mediator {
     }
 
     this._isPlaying = false;
+    this._pausedByVisibility = false;
+    this._visibilityListenerAttached = false;
     this.now = Date.now();
     this.absTimer = 0;
     this.w = 0;
@@ -77,7 +79,6 @@ class Mediator {
     this.keydownRef = this.keydown.bind(this);
     this.keyupRef = this.keyup.bind(this);
     this.clickRef = this.click.bind(this);
-    this.dblClickRef = this.dblClick.bind(this);
 
     this.canvasBoundingRect = { left: 0, top: 0, width: 1, height: 1 };
     this.isDragging = false;
@@ -90,7 +91,6 @@ class Mediator {
     this.mouseUpStorage = null;
     this.mouseDownStorage = null;
     this.mouseClickStorage = null;
-    this.mouseDblClickStorage = null;
     this.wheelStorage = null;
     this.mousemovePackets = [];
     this.pinchZoomStorage = null;
@@ -108,6 +108,8 @@ class Mediator {
 
   play = () =>
     new Promise((resolve) => {
+      this._pausedByVisibility = false;
+      this.attachVisibilityListener();
       if (this._isPlaying) {
         resolve();
         return;
@@ -125,10 +127,12 @@ class Mediator {
 
   pause = () =>
     new Promise((resolve) => {
+      this._pausedByVisibility = false;
       if (!this._isPlaying) {
         resolve();
         return;
       }
+      gsap.ticker.remove(this.updateEvent);
       this.removeEvents();
       this._isPlaying = false;
       eventBus.emit(Events.PAUSE, null);
@@ -137,7 +141,8 @@ class Mediator {
 
   update(forceZeroDt = false) {
     const now = Date.now();
-    const dt = forceZeroDt === true ? 0 : (now - this.now) / 1000;
+    const rawDt = forceZeroDt === true ? 0 : (now - this.now) / 1000;
+    const dt = Math.min(Math.max(rawDt, 0), 0.1);
 
     if (this.mouseDownStorage != null) {
       eventBus.emit(Events.MOUSE_DOWN, this.mouseDownStorage);
@@ -202,7 +207,14 @@ class Mediator {
       window.addEventListener(Events.CLICK, this.clickRef);
       canvas.addEventListener(Events.WHEEL, this.mouseWheelRef, false);
     }
-    window.addEventListener(Events.VISIBILITY, this.visibilityRef);
+    this.attachVisibilityListener();
+  }
+
+  attachVisibilityListener() {
+    if (!this._visibilityListenerAttached && typeof document !== 'undefined') {
+      document.addEventListener(Events.VISIBILITY, this.visibilityRef);
+      this._visibilityListenerAttached = true;
+    }
   }
 
   removeEvents() {
@@ -222,11 +234,21 @@ class Mediator {
       window.removeEventListener(Events.CLICK, this.clickRef);
       canvas.removeEventListener(Events.WHEEL, this.mouseWheelRef);
     }
-    window.removeEventListener(Events.VISIBILITY, this.visibilityRef);
   }
 
   visibility() {
-    eventBus.emit(Events.VISIBILITY, document.visibilityState !== 'hidden');
+    const visible = typeof document === 'undefined' ? true : document.visibilityState !== 'hidden';
+    if (!visible && this._isPlaying) {
+      gsap.ticker.remove(this.updateEvent);
+      this._isPlaying = false;
+      this._pausedByVisibility = true;
+    } else if (visible && this._pausedByVisibility) {
+      this._pausedByVisibility = false;
+      this.now = Date.now();
+      gsap.ticker.add(this.updateEvent);
+      this._isPlaying = true;
+    }
+    eventBus.emit(Events.VISIBILITY, visible);
   }
 
   toggleFirstClick() {
@@ -438,10 +460,6 @@ class Mediator {
         button: evt.button ?? 0,
       },
     };
-  }
-
-  dblClick(e) {
-    this.mouseDblClickStorage = this.getMouseData(e);
   }
 
   mouseWheel(e) {

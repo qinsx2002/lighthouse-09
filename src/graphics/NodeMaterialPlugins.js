@@ -33,7 +33,7 @@ const PI_APPROX = float(3.1415);
 const ROT_ANGLE_A = float(PI_APPROX.mul(0.25));
 const ROT_ANGLE_B = float(PI_APPROX.negate().mul(0.75));
 
-const videoTransitionColorNode = Fn(([], builder) => {
+const videoTransitionColorNode = Fn((_inputs, builder) => {
   const videoMapA = uniformTexture(builder.material.videoMap).onObjectUpdate(
     (obj) => obj.material.videoMap
   );

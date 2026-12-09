@@ -32,6 +32,7 @@ class Player extends Group {
     this.blinkTimeTransition = 0.025;
     this.isDoubleJumping = false;
     this.isDoneDoubleJumping = false;
+    this.isFalling = false;
     this.ghostPositionStore = [];
     this.ghostDelay = 0.25;
     this.ghostTimer = 0;
@@ -332,45 +333,48 @@ class Player extends Group {
 
     // Animation state machine
     if (this.controls.isGrounded) {
+      const wasFalling = this.isFalling;
       this.isDoneDoubleJumping = false;
-      this.isFalling = false;
       this.isDoubleJumping = false;
+      this.isFalling = false;
 
       if (this.isEmote && this.currentEmote != null) {
         this.avatar.animate(this.currentEmote);
       } else if (this.controls.isSprinting && speed > 0.1) {
         this.avatar.animate(this.animations.sprint);
       } else if (speed < 0.01) {
-        if (this.isFalling) {
+        if (wasFalling) {
           this.avatar.animate(this.animations.dropidle, () => {
             if (this.avatar.currentActionName === this.animations.dropidle) {
               this.avatar.animate(this.animations.idle);
             }
           });
-        } else {
+        } else if (this.avatar.currentActionName !== this.animations.dropidle) {
           this.avatar.animate(this.animations.idle);
         }
       } else {
         this.avatar.animate(this.animations.run);
       }
-      this.isFalling = false;
     } else if (
       this.controls.jumpNumber === 2 &&
       this.isDoubleJumping === false &&
       this.isDoneDoubleJumping === false
     ) {
+      this.isFalling = true;
       this.isDoubleJumping = true;
       this.avatar.animate(this.animations.jumpdouble, () => {
         this.isDoubleJumping = false;
         this.isDoneDoubleJumping = true;
-        if (this.controls.jumpNumber === 2) {
+        if (!this.controls.isGrounded && this.controls.jumpNumber === 2) {
           this.avatar.animate(this.animations.falling);
         }
       });
-    } else if (this.controls.jumpNumber === 1) {
+    } else if (this.controls.jumpNumber === 1 || this.isDoneDoubleJumping) {
+      this.isFalling = true;
       this.isDoubleJumping = false;
-      this.isDoneDoubleJumping = false;
       this.avatar.animate(this.animations.falling);
+    } else {
+      this.isFalling = true;
     }
 
     if (

@@ -316,19 +316,42 @@ export class WorksVideoScreen extends Object3D {
   activateWork() {
     if (this.scroller == null) {
       this.scroller = new VirtualScroll();
-      this.scroller.on((e) => {
+      this._onWheelScroll = (e) => {
         const dir = e.deltaY > 0 ? 1 : -1;
         this.currentDirection = dir;
         this.transitionToProject(dir);
-      });
+      };
+      this.scroller.on(this._onWheelScroll);
     }
+    this.playActiveVideos();
     if (this.text) this.add(this.text);
     this.addEvents();
   }
 
   desactivateWork() {
+    if (this.scroller != null) {
+      if (this._onWheelScroll) {
+        this.scroller.off(this._onWheelScroll);
+        this._onWheelScroll = null;
+      }
+      this.scroller.destroy();
+      this.scroller = null;
+    }
+    this.pauseAllVideos();
     if (this.text) this.remove(this.text);
     this.removeEvents();
+  }
+
+  pauseAllVideos() {
+    if (!this.videoCache) return;
+    this.videoCache.forEach((video) => {
+      if (!video.paused) {
+        video.pause();
+        if (IS_MOBILE && video.parentNode) {
+          video.parentNode.removeChild(video);
+        }
+      }
+    });
   }
 
   setCurrentWork({ short }) {

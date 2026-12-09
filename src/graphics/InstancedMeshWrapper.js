@@ -120,15 +120,12 @@ export class InstancedMeshWrapper extends PipelineMesh {
 
   remove(proxy) {
     if (this.geometry == null) return;
-    let idx = -1;
     if (!this.geometry.useSorting) {
       const usedIdx = this.usedIndexes.indexOf(proxy.id);
       if (usedIdx !== -1) this.usedIndexes.splice(usedIdx, 1);
       this.nonUsedIndexes.push(proxy.id);
-      idx = this.instances.indexOf(proxy);
-    } else {
-      idx = this.instances.indexOf(proxy);
     }
+    const idx = this.instances.indexOf(proxy);
     if (idx !== -1) {
       this.instances.splice(idx, 1);
     }

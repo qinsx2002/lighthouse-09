@@ -1,5 +1,4 @@
 import {
-  Box3,
   BoxGeometry,
   BoxHelper,
   DoubleSide,
@@ -165,7 +164,7 @@ export class CityInstancer {
         }
       }
 
-      let collisionMesh = null;
+      let collisionMesh;
       if (collisionChild && IS_EDITOR_MODE === false) {
         collisionMesh = new Mesh(collisionChild.geometry.clone());
       } else {

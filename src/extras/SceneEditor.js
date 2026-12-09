@@ -149,7 +149,9 @@ export default class SceneEditor {
             this.disableTransformControls();
           }
         }
-      } catch {}
+      } catch (err) {
+        console.warn('[SceneEditor] Failed to undo duplicate action:', err);
+      }
       this.redoStack.push(entry);
     } else if (entry.type === 'remove') {
       entry.restoredObject = entry.removedObject.object.item.duplicate(structuredClone(entry.data));
@@ -198,7 +200,9 @@ export default class SceneEditor {
             this.disableTransformControls();
           }
         }
-      } catch {}
+      } catch (err) {
+        console.warn('[SceneEditor] Failed to redo remove action:', err);
+      }
       this.undoStack.push(entry);
     }
 

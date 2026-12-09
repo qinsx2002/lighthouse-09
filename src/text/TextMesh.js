@@ -52,7 +52,9 @@ export class TextMesh extends Object3D {
         this.mesh.geometry.dispose();
         this.mesh.geometry = null;
         this.mesh = null;
-      } catch {}
+      } catch (err) {
+        console.warn('[TextMesh] Failed to dispose text mesh cleanly:', err);
+      }
       resolve();
     });
 

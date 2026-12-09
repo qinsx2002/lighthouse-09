@@ -157,7 +157,9 @@ function attachWebSocket(socket, roomId) {
       if (opcode === OPCODE_TEXT) {
         try {
           handleClientMessage(roomMap, socket, JSON.parse(payload.toString('utf8')));
-        } catch {}
+        } catch (err) {
+          console.warn('[multiplayer-server] Ignored malformed JSON payload:', err.message);
+        }
       }
     });
   });

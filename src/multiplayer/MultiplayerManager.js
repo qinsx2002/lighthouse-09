@@ -25,6 +25,7 @@ const PARTY_HOST =
   DEFAULT_PARTY_HOST;
 const MAX_REMOTE_PARTICLE_EMITTERS = 7;
 const IDLE_TIMEOUT_SECONDS = 300;
+const POSITION_SYNC_INTERVAL_MS = 50; // 20Hz throttle for continuous movement
 let activeRemoteParticles = 0;
 
 class MultiplayerManager {
@@ -40,6 +41,7 @@ class MultiplayerManager {
     this.lastDirection = 0;
     this.dancers = [];
     this.lastMessage = null;
+    this.lastMoveSentAt = 0;
     this.creationList = {};
 
     this.socket = null;
@@ -169,7 +171,9 @@ class MultiplayerManager {
       this.socket.addEventListener('message', (event) => {
         try {
           this.handleMessage(JSON.parse(event.data));
-        } catch {}
+        } catch (err) {
+          console.warn('[MultiplayerManager] Failed to parse server message:', err);
+        }
       });
 
       this.socket.addEventListener('close', () => {
@@ -196,12 +200,15 @@ class MultiplayerManager {
     if (this.isConnected && this.socket) {
       try {
         this.sendMessage({ type: 'leave', data: { id: this.playerId } });
-      } catch {}
+      } catch (err) {
+        console.debug('[MultiplayerManager] Failed to send leave message during cleanup:', err);
+      }
     }
     this.playerAvatars.forEach((_val, id) => {
       this.removePlayerAvatar(id);
     });
     this.playerAvatars.clear();
+    this.creationList = {};
     this.disconnect();
     this.removeEvents();
   }
@@ -236,13 +243,18 @@ class MultiplayerManager {
     this.checkProximity(false);
     if (this.isConnected === false) return;
 
+    const animChanged = this.character.animation !== animation;
     const moved = Math.sqrt(
       (this.lastPosition.x - x) ** 2 +
         (this.lastPosition.y - y) ** 2 +
         (this.lastPosition.z - z) ** 2
     );
     const turned = Math.abs(this.lastDirection - (direction ?? 0));
-    if (!(moved > 0.1 || this.character.animation !== animation || turned > 0.1)) return;
+    if (!(moved > 0.1 || animChanged || turned > 0.1)) return;
+
+    const now = Date.now();
+    if (!animChanged && now - this.lastMoveSentAt < POSITION_SYNC_INTERVAL_MS) return;
+    this.lastMoveSentAt = now;
 
     this.lastDirection = direction;
     this.lastPosition.x = x;
@@ -250,12 +262,12 @@ class MultiplayerManager {
     this.lastPosition.z = z;
     this.lastAnimation = animation;
 
-    this.character.x = x;
-    this.character.y = y;
-    this.character.z = z;
+    this.character.x = Math.round(x * 100) / 100;
+    this.character.y = Math.round(y * 100) / 100;
+    this.character.z = Math.round(z * 100) / 100;
     this.character.animation = animation;
-    if (direction !== null) this.character.direction = direction;
-    this.character.timestamp = Date.now();
+    if (direction !== null) this.character.direction = Math.round(direction * 1000) / 1000;
+    this.character.timestamp = now;
 
     this.sendMessage({
       type: 'move',
@@ -410,11 +422,15 @@ class MultiplayerManager {
           mainScene.add(avatar.particles);
           activeRemoteParticles++;
         }
-      } catch {}
+      } catch (err) {
+        delete this.creationList[data.id];
+        console.warn('[MultiplayerManager] Failed to spawn remote avatar:', data.id, err);
+      }
     }
   }
 
   removePlayerAvatar(id) {
+    delete this.creationList[id];
     if (this.playerAvatars.has(id)) {
       const avatar = this.playerAvatars.get(id);
       avatarManager.remove(avatar);

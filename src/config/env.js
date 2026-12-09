@@ -47,19 +47,17 @@ if (queryParams.cdn != null) {
   useCdn = Boolean(queryParams.cdn);
 }
 
-let tempVideo = IS_BROWSER ? document.createElement('video') : null;
+const tempVideo = IS_BROWSER ? document.createElement('video') : null;
 export const SUPPORTS_WEBM = Boolean(
   tempVideo && !IS_SAFARI && tempVideo.canPlayType('video/webm') !== ''
 );
-tempVideo = null;
 
-let tempAudio = IS_BROWSER ? document.createElement('audio') : null;
+const tempAudio = IS_BROWSER ? document.createElement('audio') : null;
 export const SUPPORTS_OPUS = Boolean(
   tempAudio &&
     (tempAudio.canPlayType('audio/opus') !== '' ||
       tempAudio.canPlayType('audio/ogg; codecs="opus"') !== '')
 );
-tempAudio = null;
 
 export const viewport = { w: 0, h: 0 };
 export function setViewport(w, h) {
@@ -169,7 +167,9 @@ function probeAudioAutoplay() {
   } catch (error) {
     try {
       ctx.close();
-    } catch {}
+    } catch (closeErr) {
+      console.debug('[env] AudioContext close during autoplay probe failed:', closeErr);
+    }
     return {
       isAuthorized: false,
       state: 'unsupported',

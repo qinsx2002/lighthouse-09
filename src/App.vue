@@ -45,9 +45,6 @@ export default {
     currentRoute() {
       return this.$route.name;
     },
-    isFirstClick() {
-      return this.$store.state.isFirstClick;
-    },
     isTopLeftEncartVisible() {
       const state = this.$store.state.currentState;
       return (

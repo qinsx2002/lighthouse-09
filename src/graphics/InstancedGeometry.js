@@ -8,7 +8,6 @@ import {
   Sphere,
   Vector3,
 } from 'three/webgpu';
-import { runtimeFlags } from '../config/env.js';
 import { cameraManager } from '../engine/CameraManager.js';
 import { renderer } from '../engine/Renderer.js';
 
@@ -218,24 +217,26 @@ export class CustomInstancedGeometry extends InstancedBufferGeometry {
     this.radixmaxZ = -Infinity;
 
     for (let i = 0; i < instances.length; i++) {
-      let visible = runtimeFlags.isFocused;
       const item = instances[i];
 
       if (item.updateFromSource != null) {
         item.updateFromSource();
       }
 
-      if (!this.useFrustumCulling || uniquePassed) {
-        visible = true;
-      } else if (item.visible === false || item.opacity === 0) {
+      if (item.visible === false || item.opacity === 0) {
         continue;
       }
 
-      if (renderer?.shadowMap.autoUpdate || forceAll || !this.useFrustumCulling) {
+      tempPos.copy(item.position);
+
+      let visible;
+      const skipFrustum = renderer?.shadowMap.autoUpdate || forceAll || !this.useFrustumCulling;
+      if (skipFrustum) {
         if (item.dynamicShadow) continue;
         visible = true;
+      } else if (uniquePassed) {
+        visible = true;
       } else {
-        tempPos.copy(item.position);
         let maxScale = this.vrmScale
           ? Math.max(item._scale.x, item._scale.y, item._scale.z)
           : Math.max(item.scale.x * this.scaleRatio, item.scale.y, item.scale.z);

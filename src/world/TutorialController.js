@@ -54,7 +54,9 @@ class TutorialController {
         this.keyBoardUp = this.keyBoardLayout.get('KeyW') || this.keyBoardUp;
         this.keyBoardDown = this.keyBoardLayout.get('KeyS') || this.keyBoardDown;
       }
-    } catch {}
+    } catch (err) {
+      console.debug('[TutorialController] Keyboard layout API unavailable:', err);
+    }
   }
 
   startupTimer() {
@@ -66,7 +68,7 @@ class TutorialController {
         transparent: true,
       });
       mat.timer = 0;
-      mat.alphaTestNode = Fn(([], builder) => {
+      mat.alphaTestNode = Fn((_inputs, builder) => {
         const progress = uniform(builder.material.timer).onObjectUpdate((obj) => obj.material.timer);
         const uvCoord = uv();
         const dist = length(uvCoord.sub(vec2(0.5)));

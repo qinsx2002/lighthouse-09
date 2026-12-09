@@ -68,7 +68,7 @@ const clipToAspectNdc = Fn(([clipPos, aspect]) => {
   ],
 });
 
-const ribbonVertexBuilder = Fn(([], builder) => {
+const ribbonVertexBuilder = Fn((_inputs, builder) => {
   const widthRes = uniform(builder.material.widthResolution).onObjectUpdate(
     (obj) => obj.material.widthResolution
   );

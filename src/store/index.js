@@ -2,8 +2,7 @@ import { createStore } from 'vuex';
 import { AppState } from '../config/states.js';
 import { isQuestCompleted, QuestId } from '../data/quests.js';
 
-const INITIAL_SMALL_SCREEN_BREAKPOINT = 768;
-const RUNTIME_SMALL_SCREEN_BREAKPOINT = 1440;
+export const SMALL_SCREEN_BREAKPOINT = 1440;
 
 function readInitialTutorialState() {
   try {
@@ -22,7 +21,7 @@ export const store = createStore({
       isLoadingDone: false,
       isFirstClick: false,
       graphicsLoaded: false,
-      isSmallScreen: window.innerWidth < INITIAL_SMALL_SCREEN_BREAKPOINT,
+      isSmallScreen: window.innerWidth < SMALL_SCREEN_BREAKPOINT,
       isLandscape: window.innerWidth > window.innerHeight,
       workCurrentIndex: 0,
     };
@@ -64,7 +63,7 @@ export const store = createStore({
   actions: {
     initScreenSizeTracking({ commit }) {
       const updateLayoutFlags = () => {
-        commit('setIsSmallScreen', window.innerWidth < RUNTIME_SMALL_SCREEN_BREAKPOINT);
+        commit('setIsSmallScreen', window.innerWidth < SMALL_SCREEN_BREAKPOINT);
         commit('setIsLandscape', window.innerWidth > window.innerHeight);
       };
       updateLayoutFlags();

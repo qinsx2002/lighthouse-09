@@ -57,7 +57,7 @@ export class PlayerControls {
     this.player.rotationY = Math.PI;
     this.capsule = capsule;
     this.jumpNumber = 0;
-    this.isSprinting = true;
+    this.isSprinting = false;
     this.isGrounded = false;
     this.playerVelocity = new Vector3(0, 0, 0);
     this.actualVelocity = new Vector3(0, 0, 0);
@@ -127,7 +127,6 @@ export class PlayerControls {
   onJumpButtonDown(e) {
     if (e && e.preventDefault) e.preventDefault();
     this.jumpButtonPressed = true;
-    this.hasJump = true;
     this.beginJump(performance.now());
   }
 
@@ -371,8 +370,14 @@ export class PlayerControls {
       this.isJumping = false;
       this.jumpNumber = 0;
       this.lastGroundLeave = elapsed;
-    } else if (this.jumpNumber === 0) {
-      this.jumpNumber = 1;
+    } else {
+      const withinCoyote =
+        !this.isJumping && elapsed - this.lastGroundLeave < JUMP_CONFIG.coyoteTime;
+      if (withinCoyote) {
+        this.jumpNumber = 0;
+      } else if (this.jumpNumber === 0) {
+        this.jumpNumber = 1;
+      }
     }
 
     if (this.jumpEndTime < elapsed) {
@@ -393,19 +398,8 @@ export class PlayerControls {
       if (this.isGrounded) {
         this.isGrounded = false;
       }
-    }
-
-    if (
-      !this.isGrounded &&
-      !this.isJumping &&
-      this.shouldCheckJump &&
-      elapsed - this.lastGroundLeave < JUMP_CONFIG.coyoteTime
-    ) {
-      this.jumpNumber = 0;
-    }
-
-    if (this.isGrounded) {
-      this.jumpNumber = 0;
+    } else if (this.shouldCheckJump) {
+      this.shouldCheckJump = false;
     }
   }
 
@@ -429,7 +423,6 @@ export class PlayerControls {
         keyLeft = true;
         break;
       case 'Space':
-        this.hasJump = true;
         this.beginJump(e.timeStamp);
         break;
       case 'ShiftLeft':
@@ -460,7 +453,7 @@ export class PlayerControls {
         break;
       case 'ShiftLeft':
       case 'ShiftRight':
-        this.isSprinting = true;
+        this.isSprinting = false;
         break;
     }
   }
@@ -512,6 +505,11 @@ export class PlayerControls {
   }
 
   removeEvents() {
+    keyForward = false;
+    keyBackward = false;
+    keyLeft = false;
+    keyRight = false;
+    this.isSprinting = false;
     if (IS_MOBILE) {
       if (this.resizeEvent != null) {
         eventBus.off(Events.RESIZE, this.resizeEvent);

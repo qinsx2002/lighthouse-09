@@ -254,7 +254,7 @@ class PostProcessingPipeline {
       if (runtimeFlags.controlsLocked) {
         glitchTime.value = Math.random() > 0.95 ? Math.random() : 5;
       }
-    } else {
+    } else if (appState.current !== AppState.ABOUT && !this.tween?.isActive()) {
       glitchTime.value = 5;
     }
 

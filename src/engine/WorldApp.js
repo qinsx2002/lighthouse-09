@@ -210,16 +210,15 @@ export class WorldApp {
   }
 
   async stateDone(nextState, opts) {
-    mainScene.stateDone(nextState, opts);
     if (nextState === AppState.VOID) {
       setRenderPaused(false);
       if (IS_EDITOR_MODE !== true) {
         collisionManager.compile();
-        mainScene.stateDone(nextState, opts);
       } else {
         mainScene.add(collisionManager.raycastScene);
       }
     }
+    mainScene.stateDone(nextState, opts);
     await player.stateDone(nextState, opts);
     setAppState(nextState);
     return [];
@@ -228,8 +227,6 @@ export class WorldApp {
   setCurrentWork(work) {
     return this.root.setCurrentWork(work);
   }
-
-  dawnupdate() {}
 
   update(dt) {
     const now = performance.now();
@@ -254,9 +251,6 @@ export class WorldApp {
 
     this.updateEvent = this.update.bind(this);
     eventBus.on(Events.UPDATE, this.updateEvent);
-
-    this.dawnUpdateEvent = this.dawnupdate.bind(this);
-    eventBus.on(Events.DAWN_UPDATE, this.dawnUpdateEvent);
 
     this.resizeEvent = this.resize.bind(this);
     eventBus.on(Events.RESIZE, this.resizeEvent);

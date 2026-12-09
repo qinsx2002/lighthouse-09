@@ -200,7 +200,9 @@ class NightClubFilter {
       this.filter = null;
       this.isEnabled = false;
       this.intensity = 0;
-    } catch {}
+    } catch (err) {
+      console.warn('[NightClubFilter] Failed to disable filter graph:', err);
+    }
   }
 }
 
@@ -335,7 +337,9 @@ class SourceManager {
       if (rec) {
         try {
           rec.source.stop();
-        } catch {}
+        } catch (err) {
+          console.debug('[SourceManager] Source already stopped:', sourceId, err);
+        }
         stopped.push(this.removeSource(sourceId));
       }
     } else if (soundKey) {
@@ -343,7 +347,9 @@ class SourceManager {
         if (rec.soundKey === soundKey) {
           try {
             rec.source.stop();
-          } catch {}
+          } catch (err) {
+            console.debug('[SourceManager] Source already stopped:', id, err);
+          }
           stopped.push(this.removeSource(id));
         }
       }
@@ -351,7 +357,9 @@ class SourceManager {
       for (const [, rec] of this.activeSources.entries()) {
         try {
           rec.source.stop();
-        } catch {}
+        } catch (err) {
+          console.debug('[SourceManager] Source already stopped:', rec.sourceId, err);
+        }
         stopped.push(rec);
       }
       this.activeSources.clear();
@@ -446,7 +454,9 @@ class VolumeManager {
           if (this.sourceManager.activeSources.has(id)) {
             try {
               sourceInfo.source.stop();
-            } catch {}
+            } catch (err) {
+              console.debug('[VolumeManager] Source already stopped during fadeOut:', id, err);
+            }
             this.sourceManager.removeSource(id);
           }
         }
@@ -832,7 +842,9 @@ class AudioManager {
             offset: rec.playbackPosition,
           });
         }
-      } catch {}
+      } catch (err) {
+        console.warn('[AudioManager] Failed to resume sound:', rec.soundKey, err);
+      }
     }
     this.pausedSounds.clear();
     this.wasNightClubActive = false;

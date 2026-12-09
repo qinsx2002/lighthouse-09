@@ -15,8 +15,9 @@ import {
   Sphere,
   Vector3,
 } from 'three/webgpu';
+import gsap from 'gsap';
 import { eventBus, Events } from '../config/events.js';
-import { MOBILE_CAMERA_ZOOM_FACTOR } from '../config/constants.js';
+import { MOBILE_CAMERA_ZOOM_FACTOR, TARGET_FPS } from '../config/constants.js';
 import { IS_EDITOR_MODE } from '../config/env.js';
 import { assetLoader } from '../engine/AssetLoader.js';
 import { collisionManager } from '../engine/CollisionManager.js';
@@ -57,7 +58,9 @@ class VRMBuilder {
       if (obj.geometry) {
         try {
           tempBox.expandByObject(obj);
-        } catch {}
+        } catch (err) {
+          console.warn('[VRMBuilder] Skipping invalid geometry bounding box:', obj.name, err);
+        }
       }
     });
     tempBox.getSize(tempSize);
@@ -304,6 +307,7 @@ export class AvatarWrapper {
     this.currentAction = null;
     this.lastAction = null;
     this._animations = [0, 0, 0, 0];
+    this._gpuEventTween = null;
     this.visible = true;
 
     if (!this.isGPU) {
@@ -392,15 +396,42 @@ export class AvatarWrapper {
       if (animIdx === -1) animIdx = 0;
 
       if (animIdx !== this.currentAnimationIndex) {
+        if (this._gpuEventTween) {
+          this._gpuEventTween.kill();
+          this._gpuEventTween = null;
+        }
         this.currentActionName = actionName;
         let fadeDur = 0.15;
         if (this.currentAction?.fadeRatio != null) {
           fadeDur *= this.currentAction.fadeRatio;
         }
         const fromIdx = instant || this.currentAnimationIndex < 0 ? animIdx : this.currentAnimationIndex;
-        this._animations = [fromIdx, animIdx, globals.animationTimer.value, fadeDur];
+        this._animations[0] = fromIdx;
+        this._animations[1] = animIdx;
+        this._animations[2] = globals.animationTimer.value;
+        this._animations[3] = fadeDur;
         this.currentAnimationIndex = animIdx;
         this.lastAction = this.currentAction;
+
+        if (typeof onEvent === 'function') {
+          const bakeMeta = this.mesh.children?.[0]?.bakeMeta;
+          const texH = bakeMeta?.texture?.source?.data?.height || bakeMeta?.texture?.height || 0;
+          const metaArr = bakeMeta?.metaDataArray || bakeMeta?.metadata?.image?.source?.data?.data;
+          const addArr = bakeMeta?.additionalMeta?.image?.source?.data?.data;
+          const bakeFps = bakeMeta?.fps || TARGET_FPS;
+          let clipDurationSec = 0.5;
+          if (metaArr && texH > 0) {
+            const frames = Math.max(1, Math.round((metaArr[animIdx * 4 + 3] || 0) * texH));
+            const timeScale = addArr ? addArr[animIdx * 4 + 1] || 1 : 1;
+            clipDurationSec = Math.max(0.05, frames / (bakeFps * timeScale));
+          }
+          this._gpuEventTween = gsap.delayedCall(clipDurationSec, () => {
+            this._gpuEventTween = null;
+            if (this.currentAnimationIndex === animIdx) {
+              onEvent({ type: 'finished', actionName });
+            }
+          });
+        }
       }
     }
   }
@@ -509,7 +540,7 @@ class AvatarManager extends Group {
   }
 
   async init(url, opts = { gpu: false }) {
-    let targetMesh = null;
+    let targetMesh;
     let cacheKey = url;
 
     if (opts.gpu === false) {
@@ -533,12 +564,15 @@ class AvatarManager extends Group {
 
       if (this.gpuqMeshes[cacheKey] == null) {
         assetLoader.lock(cacheKey);
-        const gltf = await assetLoader.loadVRMRaw(cacheKey);
-        if (opts.loadingCallback) opts.loadingCallback(gltf);
-        targetMesh = await gpuAvatarBuilder.get(gltf, cacheKey, opts);
-        this.gpuq.add(targetMesh);
-        this.gpuqMeshes[cacheKey] = targetMesh;
-        assetLoader.unlock(cacheKey);
+        try {
+          const gltf = await assetLoader.loadVRMRaw(cacheKey);
+          if (opts.loadingCallback) opts.loadingCallback(gltf);
+          targetMesh = await gpuAvatarBuilder.get(gltf, cacheKey, opts);
+          this.gpuq.add(targetMesh);
+          this.gpuqMeshes[cacheKey] = targetMesh;
+        } finally {
+          assetLoader.unlock(cacheKey);
+        }
       } else {
         targetMesh = this.gpuqMeshes[cacheKey];
       }
