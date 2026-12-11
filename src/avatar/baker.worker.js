@@ -10,6 +10,10 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { VRMLoaderPlugin } from '@pixiv/three-vrm';
 import { VRMBakerBase } from './VRMBakerBase.js';
 
+const DEFAULT_BAKE_FPS = 30;
+const TEXELS_PER_BONE = 3;
+const FLOATS_PER_BONE_3X4 = TEXELS_PER_BONE * 4;
+
 class HalfFloatAtlasTexture extends DataTexture {
   constructor(width, height) {
     super(new Uint16Array(width * height * 4), width, height);
@@ -17,25 +21,17 @@ class HalfFloatAtlasTexture extends DataTexture {
     this.type = HalfFloatType;
     this.minFilter = NearestFilter;
     this.magFilter = NearestFilter;
+    this.generateMipmaps = false;
     this.needsUpdate = true;
   }
 
-  update(srcTex, offsetX, offsetY) {
-    const srcW = srcTex.source.data.width;
-    const srcH = srcTex.source.data.height;
+  blit(srcData, srcW, srcH, offsetX, offsetY) {
     const dstW = this.source.data.width;
-    const srcData = srcTex.source.data.data;
     const dstData = this.source.data.data;
-
     for (let y = 0; y < srcH; y++) {
-      for (let x = 0; x < srcW; x++) {
-        const sIdx = (y * srcW + x) * 4;
-        const dIdx = ((offsetY + y) * dstW + (offsetX + x)) * 4;
-        dstData[dIdx] = srcData[sIdx];
-        dstData[dIdx + 1] = srcData[sIdx + 1];
-        dstData[dIdx + 2] = srcData[sIdx + 2];
-        dstData[dIdx + 3] = srcData[sIdx + 3];
-      }
+      const srcStart = y * srcW * 4;
+      const dstStart = ((offsetY + y) * dstW + offsetX) * 4;
+      dstData.set(srcData.subarray(srcStart, srcStart + srcW * 4), dstStart);
     }
     this.needsUpdate = true;
   }
@@ -70,14 +66,13 @@ function floatToHalf(val) {
 class WorkerVRMBaker extends VRMBakerBase {
   constructor(options = {}) {
     super();
-    this.FPS_BAKING = options.fps || 60;
+    this.FPS_BAKING = options.fps || DEFAULT_BAKE_FPS;
     this.deltaFPS = 1 / this.FPS_BAKING;
   }
 
   bakeAll(vrm, clips, skeleton, boneMap) {
     const extras = {};
     this.boneCount = skeleton.bones.length;
-    this.maxBoneElements = this.boneCount * 4 * 4;
 
     const mixer = new AnimationMixer(vrm.scene);
     const ids = [];
@@ -93,57 +88,49 @@ class WorkerVRMBaker extends VRMBakerBase {
       timeScales.push(clips[i].emote.timeScale ?? 1);
     }
 
+    this.packer.reset();
+    this.packer.fit(blocks);
+
+    const atlasW = this.packer.maxSize.w;
+    const atlasH = this.packer.maxSize.h;
+    this.bakeTexture = new HalfFloatAtlasTexture(atlasW, atlasH);
+
     const clipCount = blocks.length;
     const metaDataArray = new Float32Array(clipCount * 4);
+    const additionalArray = new Float32Array(clipCount * 4);
+
+    for (let i = 0; i < clipCount; i++) {
+      const blk = blocks[i];
+      this.bakeTexture.blit(blk.data, blk.w, blk.h, blk.fit.x, blk.fit.y);
+
+      metaDataArray[i * 4] = blk.fit.x / atlasW;
+      metaDataArray[i * 4 + 1] = blk.fit.y / atlasH;
+      metaDataArray[i * 4 + 2] = blk.w / atlasW;
+      metaDataArray[i * 4 + 3] = blk.h / atlasH;
+
+      additionalArray[i * 4] = loopFlags[i];
+      additionalArray[i * 4 + 1] = timeScales[i];
+      additionalArray[i * 4 + 2] = blk.frames;
+      additionalArray[i * 4 + 3] = blk.duration;
+
+      blk.data = null;
+    }
+
     const metadata = {
       w: clipCount,
       h: 1,
-      url: 'metadata',
-      image: new DataTexture(metaDataArray, clipCount, 1, RGBAFormat, HalfFloatType),
+      image: { source: { data: { data: metaDataArray, width: clipCount, height: 1 } } },
     };
-    blocks.push(metadata);
-
-    const additionalArray = new Float32Array(clipCount * 4);
     const additionalMeta = {
       w: clipCount,
       h: 1,
-      url: 'metadataadditionals',
-      image: new DataTexture(additionalArray, clipCount, 1, RGBAFormat, HalfFloatType),
+      image: { source: { data: { data: additionalArray, width: clipCount, height: 1 } } },
     };
-    blocks.push(additionalMeta);
-
-    this.packer.reset();
-    this.packer.fit(blocks);
-    this.bakeTexture = new HalfFloatAtlasTexture(this.packer.maxSize.w, this.packer.maxSize.h);
-
-    for (let i = 0; i < blocks.length; i++) {
-      const blk = blocks[i];
-      if (blk.url !== 'metadata' && blk.url !== 'metadataadditionals') {
-        this.bakeTexture.update(blk.image, blk.fit.x, blk.fit.y);
-        blk.uvScale = { x: blk.w / this.packer.maxSize.w, y: blk.h / this.packer.maxSize.h };
-        blk.uvPos = { x: blk.fit.x / this.packer.maxSize.w, y: blk.fit.y / this.packer.maxSize.h };
-
-        metaDataArray[i * 4] = blk.uvPos.x;
-        metaDataArray[i * 4 + 1] = blk.uvPos.y;
-        metaDataArray[i * 4 + 2] = blk.uvScale.x;
-        metaDataArray[i * 4 + 3] = blk.uvScale.y;
-
-        additionalArray[i * 4] = loopFlags[i];
-        additionalArray[i * 4 + 1] = timeScales[i];
-      }
-    }
-
-    this.bakeTexture.update(metadata.image, metadata.fit.x, metadata.fit.y);
-    this.bakeTexture.needsUpdate = true;
-
-    for (let i = 0; i < blocks.length; i++) {
-      if (blocks[i].url !== 'metadata' && blocks[i].url !== 'metadataadditionals') {
-        blocks[i].image.dispose();
-        blocks[i].data = null;
-      }
-    }
 
     return {
+      format: 'affine3x4-f16',
+      texelsPerBone: TEXELS_PER_BONE,
+      fps: this.FPS_BAKING,
       boneMap,
       texture: this.bakeTexture,
       metadata,
@@ -156,9 +143,10 @@ class WorkerVRMBaker extends VRMBakerBase {
 
   bakeClip(vrm, mixer, skeleton, clip, extras) {
     const duration = clip.duration;
-    const frameCount = Math.floor(duration / this.deltaFPS);
+    const frameCount = Math.max(1, Math.floor(duration / this.deltaFPS));
     const action = mixer.clipAction(clip).play();
-    const buffer = new Uint16Array(this.boneCount * 4 * 4 * frameCount);
+    const rowElements = this.boneCount * FLOATS_PER_BONE_3X4;
+    const buffer = new Uint16Array(rowElements * frameCount);
     const isSitting = clip.name === 'SITTING';
     const hipsPos = new Vector3();
     const spinePos = new Vector3();
@@ -180,9 +168,25 @@ class WorkerVRMBaker extends VRMBakerBase {
 
       skeleton.update();
 
-      const frameOffset = this.maxBoneElements * frame;
-      for (let m = 0; m < this.maxBoneElements; m++) {
-        buffer[frameOffset + m] = floatToHalf(skeleton.boneMatrices[m]);
+      const matrices = skeleton.boneMatrices;
+      const frameOffset = rowElements * frame;
+      for (let b = 0; b < this.boneCount; b++) {
+        const src = b * 16;
+        const dst = frameOffset + b * FLOATS_PER_BONE_3X4;
+        buffer[dst] = floatToHalf(matrices[src]);
+        buffer[dst + 1] = floatToHalf(matrices[src + 4]);
+        buffer[dst + 2] = floatToHalf(matrices[src + 8]);
+        buffer[dst + 3] = floatToHalf(matrices[src + 12]);
+
+        buffer[dst + 4] = floatToHalf(matrices[src + 1]);
+        buffer[dst + 5] = floatToHalf(matrices[src + 5]);
+        buffer[dst + 6] = floatToHalf(matrices[src + 9]);
+        buffer[dst + 7] = floatToHalf(matrices[src + 13]);
+
+        buffer[dst + 8] = floatToHalf(matrices[src + 2]);
+        buffer[dst + 9] = floatToHalf(matrices[src + 6]);
+        buffer[dst + 10] = floatToHalf(matrices[src + 10]);
+        buffer[dst + 11] = floatToHalf(matrices[src + 14]);
       }
 
       if (isSitting && frame === 0) {
@@ -193,10 +197,9 @@ class WorkerVRMBaker extends VRMBakerBase {
 
     action.stop();
 
-    const width = this.boneCount * 4;
+    const width = this.boneCount * TEXELS_PER_BONE;
     const entry = {
       data: buffer,
-      image: new DataTexture(buffer, width, frameCount, RGBAFormat, HalfFloatType),
       url: clip.name,
       w: width,
       h: frameCount,

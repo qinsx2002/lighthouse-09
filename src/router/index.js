@@ -4,9 +4,10 @@ import { eventBus, Events } from '../config/events.js';
 import { completeQuest, QuestId } from '../data/quests.js';
 import { store } from '../store/index.js';
 import HomeView from '../views/HomeView.vue';
-import WorksView from '../views/WorksView.vue';
-import AboutView from '../views/AboutView.vue';
-import TutorialView from '../views/TutorialView.vue';
+
+const WorksView = () => import('../views/WorksView.vue');
+const AboutView = () => import('../views/AboutView.vue');
+const TutorialView = () => import('../views/TutorialView.vue');
 
 const visitedSections = {
   works: false,

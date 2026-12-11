@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "fingerprint": "e7e865e7a34f7bac",
+  "binUrl": "/baked/world-collision.bvh.bin",
+  "geometryCount": 36,
+  "vertexCount": 12516,
+  "triangleCount": 5810,
+  "rootCount": 1,
+  "bytes": 278208
+}

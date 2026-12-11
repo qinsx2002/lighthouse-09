@@ -23,6 +23,8 @@ const prevPosition = new Vector3();
 const inputVector = new Vector3(0, 0, 0);
 const camDelta = new Vector3();
 const targetPos = new Vector3();
+const camOrigin = new Vector3();
+const camCandidate = new Vector3();
 
 const MOVE_CONFIG = {
   playerSpeed: 5,
@@ -146,8 +148,23 @@ export class PlayerControls {
     }
 
     prevPosition.copy(this.capsule.position);
-    for (let i = 0; i < steps; i++) {
-      this.updatePlayer(clampedDt / steps, elapsed);
+    const isRestingOnGround =
+      this.isGrounded &&
+      !this.isMoving &&
+      !this.manualMovement &&
+      !this.shouldCheckJump &&
+      !this.isJumping &&
+      Math.abs(this.playerVelocity.x) < 1e-4 &&
+      Math.abs(this.playerVelocity.y) < 1e-4 &&
+      Math.abs(this.playerVelocity.z) < 1e-4;
+
+    if (isRestingOnGround) {
+      this.lastGroundLeave = elapsed;
+      this.syncCameraTarget();
+    } else {
+      for (let i = 0; i < steps; i++) {
+        this.updatePlayer(clampedDt / steps, elapsed);
+      }
     }
 
     this.checkCameraCollisions(clampedDt);
@@ -198,9 +215,9 @@ export class PlayerControls {
 
     const currentDist = cam.position.distanceTo(cam.controls.target);
     this.dirVec.set(0, 0, 0).subVectors(cam.position, cam.controls.target).normalize();
-    const origin = cam.controls.target.clone();
+    camOrigin.copy(cam.controls.target);
 
-    this.raycaster.set(cam.controls.target, this.dirVec);
+    this.raycaster.set(camOrigin, this.dirVec);
     this.raycaster.firstHitOnly = true;
     this.raycaster.near = 0;
     this.raycaster.far = this.idealCameraDistance;
@@ -209,8 +226,7 @@ export class PlayerControls {
     if (hits && hits.length > 0) {
       const safeDist = hits[0].distance - MOVE_CONFIG.cameraCollisionBuffer;
       if (safeDist < currentDist) {
-        prevPosition.copy(origin);
-        cam.position.copy(prevPosition.addScaledVector(this.dirVec, safeDist));
+        cam.position.copy(camOrigin).addScaledVector(this.dirVec, safeDist);
         return true;
       }
     }
@@ -220,12 +236,12 @@ export class PlayerControls {
         (this.idealCameraDistance - currentDist) *
         Math.min(1, clampedDt * MOVE_CONFIG.cameraRestoreSpeed);
       if (step > 0.01) {
-        const candidate = cam.position.clone().addScaledVector(this.dirVec, step);
-        this.raycaster.set(origin, this.dirVec);
+        camCandidate.copy(cam.position).addScaledVector(this.dirVec, step);
+        this.raycaster.set(camOrigin, this.dirVec);
         this.raycaster.far = currentDist + step + MOVE_CONFIG.cameraCollisionBuffer;
         const backHits = this.raycaster.intersectObject(collider, true);
         if (!backHits || backHits.length === 0) {
-          cam.position.copy(candidate);
+          cam.position.copy(camCandidate);
           return true;
         }
       }
@@ -234,9 +250,20 @@ export class PlayerControls {
     return false;
   }
 
+  syncCameraTarget() {
+    const cam = cameraManager.current;
+    const camOffset = camDelta.subVectors(cam.position, cam.controls.target);
+    targetPos.set(
+      this.capsule.position.x,
+      this.capsule.position.y + MOVE_CONFIG.cameraOffsetY,
+      this.capsule.position.z
+    );
+    cam.controls.target.copy(targetPos);
+    cam.position.copy(targetPos).add(camOffset);
+  }
+
   updatePlayer(stepDt, elapsed) {
-    const nowSec = performance.now() / 1000;
-    this.applyJump(stepDt, elapsed, elapsed - nowSec);
+    this.applyJump(stepDt, elapsed);
 
     this.playerVelocity.y -= this.gravity * stepDt;
     if (Math.abs(this.playerVelocity.x) < 0.03) this.playerVelocity.x = 0;
@@ -355,14 +382,7 @@ export class PlayerControls {
     this.player.position.y -= capsuleInfo.radius;
     this.player.position.y = Math.max(0, this.player.position.y);
 
-    const camOffset = camDelta.subVectors(cam.position, cam.controls.target);
-    targetPos.set(
-      this.capsule.position.x,
-      this.capsule.position.y + MOVE_CONFIG.cameraOffsetY,
-      this.capsule.position.z
-    );
-    cam.controls.target.copy(targetPos);
-    cam.position.copy(targetPos).add(camOffset);
+    this.syncCameraTarget();
   }
 
   applyJump(_stepDt, elapsed) {

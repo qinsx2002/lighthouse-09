@@ -14,6 +14,9 @@
     "test:watch": "vitest",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "bake:vrm": "node scripts/bake-vrm-atlases.mjs",
+    "bake:bvh": "node scripts/bake-bvh.mjs",
+    "bake:all": "npm run bake:vrm && npm run bake:bvh",
+    "media:videos": "node scripts/prepare-videos.mjs",
     "check": "npm run lint && npm run typecheck && npm run test && npm run build"
   },
   "dependencies": {

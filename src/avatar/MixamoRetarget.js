@@ -6,7 +6,7 @@ import {
   Vector3,
   VectorKeyframeTrack,
 } from 'three';
-import skeletonData from '../data/mixamoSkeleton.json';
+import skeletonData from '../data/mixamoSkeleton.json' with { type: 'json' };
 
 const MIXAMO_VRM_BONE_MAP = skeletonData.boneMap;
 const referenceArmature = new ObjectLoader().parse(skeletonData.referenceSkeleton);

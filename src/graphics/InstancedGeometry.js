@@ -10,123 +10,59 @@ import {
 } from 'three/webgpu';
 import { cameraManager } from '../engine/CameraManager.js';
 import { renderer } from '../engine/Renderer.js';
-
-const POWER = 3;
-const BIT_MAX = 32;
-const BIN_BITS = 1 << POWER;
-const BIN_SIZE = 1 << BIN_BITS;
-const BIN_MASK = BIN_SIZE - 1;
-const PASSES = BIT_MAX / BIN_BITS;
-const bins = new Array(PASSES);
-const binBuffer = new ArrayBuffer((PASSES + 1) * BIN_SIZE * 4);
-{
-  let offset = 0;
-  for (let i = 0; i < PASSES + 1; i++) {
-    bins[i] = new Uint32Array(binBuffer, offset, BIN_SIZE);
-    offset += BIN_SIZE * 4;
-  }
-}
-
-const identityGet = (v) => v;
-
-function radixSort(arr, options = {}) {
-  const len = arr.length;
-  const aux = options.aux || new arr.constructor(len);
-  const get = options.get || identityGet;
-  const buffers = [arr, aux];
-
-  let compare;
-  let accumulate;
-  let recurse;
-
-  if (options.reversed) {
-    compare = (a, b) => a < b;
-    accumulate = (bin) => {
-      for (let i = BIN_SIZE - 2; i >= 0; i--) bin[i] += bin[i + 1];
-    };
-    recurse = (bin, depth, start) => {
-      let prev = 0;
-      for (let i = BIN_MASK; i >= 0; i--) {
-        const cur = bin[i];
-        const count = cur - prev;
-        if (count !== 0) {
-          if (count > 32) sortPass(depth + 1, start + prev, count);
-          else insertionSort(depth + 1, start + prev, count);
-          prev = cur;
-        }
-      }
-    };
-  } else {
-    compare = (a, b) => a > b;
-    accumulate = (bin) => {
-      for (let i = 1; i < BIN_SIZE; i++) bin[i] += bin[i - 1];
-    };
-    recurse = (bin, depth, start) => {
-      let prev = 0;
-      for (let i = 0; i < BIN_SIZE; i++) {
-        const cur = bin[i];
-        const count = cur - prev;
-        if (count !== 0) {
-          if (count > 32) sortPass(depth + 1, start + prev, count);
-          else insertionSort(depth + 1, start + prev, count);
-          prev = cur;
-        }
-      }
-    };
-  }
-
-  function insertionSort(depth, start, count) {
-    const src = buffers[depth & 1];
-    const dst = buffers[(depth + 1) & 1];
-    for (let i = start + 1; i < start + count; i++) {
-      const item = src[i];
-      const key = get(item) >>> 0;
-      let j = i;
-      while (j > start && compare(get(src[j - 1]) >>> 0, key)) {
-        src[j] = src[--j];
-      }
-      src[j] = item;
-    }
-    if ((depth & 1) === 1) {
-      for (let i = start; i < start + count; i++) dst[i] = src[i];
-    }
-  }
-
-  function sortPass(depth, start, count) {
-    const src = buffers[depth & 1];
-    const dst = buffers[(depth + 1) & 1];
-    const shift = (3 - depth) << POWER;
-    const end = start + count;
-    const curBin = bins[depth];
-    const nextBin = bins[depth + 1];
-
-    nextBin.fill(0);
-    for (let i = start; i < end; i++) {
-      nextBin[(get(src[i]) >>> shift) & BIN_MASK]++;
-    }
-    accumulate(nextBin);
-    curBin.set(nextBin);
-
-    for (let i = end - 1; i >= start; i--) {
-      dst[start + --nextBin[(get(src[i]) >>> shift) & BIN_MASK]] = src[i];
-    }
-
-    if (depth !== PASSES - 1) {
-      recurse(curBin, depth, start);
-    }
-  }
-
-  sortPass(0, 0, len);
-}
+import { radixSort } from './radixSort.js';
 
 const FAR_DISTANCE = 1000000;
 const GROW_STEP = 20;
 const LOD_THRESHOLDS = [0, 150, 250];
+const PROJ_EPSILON = 1e-6;
+
 const tempPos = new Vector3();
 const tempQuat = new Quaternion();
 const tempScreenPos = new Vector3();
 const unitScale = new Vector3(1, 1, 1);
 const closestPos = new Vector3();
+const tempCameraProj = new Matrix4();
+
+function initReusableUpdateRange(attr) {
+  attr._rangeObj = { start: 0, count: 0 };
+  attr._rangeArr = [attr._rangeObj];
+  attr.updateRanges = attr._rangeArr;
+}
+
+function setReusableUpdateCount(attr, count) {
+  if (!attr._rangeObj) {
+    initReusableUpdateRange(attr);
+  }
+  attr._rangeObj.count = count;
+  attr.updateRanges = attr._rangeArr;
+  attr.needsUpdate = true;
+}
+
+function compilePluginAttributes(plugins) {
+  const compiled = [];
+  if (!plugins || plugins.length === 0) return compiled;
+  for (let p = 0; p < plugins.length; p++) {
+    const plugin = plugins[p];
+    if (!plugin?.attributes) continue;
+    const keys = Object.keys(plugin.attributes);
+    for (let k = 0; k < keys.length; k++) {
+      const attrName = keys[k];
+      compiled.push({
+        attrName,
+        length: plugin.attributes[attrName].length,
+      });
+    }
+  }
+  return compiled;
+}
+
+function matricesEqual(a, b) {
+  for (let i = 0; i < 16; i++) {
+    if (Math.abs(a[i] - b[i]) > PROJ_EPSILON) return false;
+  }
+  return true;
+}
 
 export class CustomInstancedGeometry extends InstancedBufferGeometry {
   constructor(baseGeometry, opts = {}) {
@@ -144,6 +80,10 @@ export class CustomInstancedGeometry extends InstancedBufferGeometry {
     }
 
     this.isStatic = opts.isStatic ?? false;
+    this._staticDirty = true;
+    this._cachedInstancesLen = -1;
+    this._cachedProjElements = new Float32Array(16);
+
     if (opts.boundingSphere == null) {
       baseGeometry.computeBoundingSphere();
     }
@@ -170,6 +110,10 @@ export class CustomInstancedGeometry extends InstancedBufferGeometry {
     this.copyBuffer = opts.copyBuffer ?? null;
     this.scaleRatio = opts.scaleRatio ?? 1;
 
+    this.visibleWrappers = [];
+    this._compiledPlugins = compilePluginAttributes(opts.plugins);
+    this._itemKeys = [];
+
     this.initializeBaseGeometry(baseGeometry);
     this._closestDistance = FAR_DISTANCE;
     this._closestPosition = new Vector3();
@@ -181,17 +125,166 @@ export class CustomInstancedGeometry extends InstancedBufferGeometry {
     this.bufferVersion = 0;
   }
 
+  markStaticDirty() {
+    this._staticDirty = true;
+  }
+
   setUniqueFrustumTest(fn) {
     if (fn != null) this.useFrustumCulling = true;
     this.useUniqueFrustumTestFunction = fn;
   }
 
+  _resolveCameraProj(camera) {
+    if (!camera) return null;
+    if (camera.projScreenMatrix != null) {
+      return camera.projScreenMatrix.elements;
+    }
+    tempCameraProj.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
+    return tempCameraProj.elements;
+  }
+
+  _canSkipStaticSort(instances, camera, forceAll) {
+    if (!this.isStatic || forceAll || this._staticDirty || !camera) {
+      return false;
+    }
+    if (instances.length !== this._cachedInstancesLen || renderer?.shadowMap.autoUpdate) {
+      return false;
+    }
+    const camProj = this._resolveCameraProj(camera);
+    if (!camProj) return false;
+    return matricesEqual(camProj, this._cachedProjElements);
+  }
+
+  _isInstanceVisible(item, frustum, skipFrustum, uniquePassed) {
+    if (skipFrustum) {
+      return !item.dynamicShadow;
+    }
+    if (uniquePassed) {
+      return true;
+    }
+    if (item.customFrustumTest != null) {
+      return item.customFrustumTest(frustum);
+    }
+    let maxScale = this.vrmScale
+      ? Math.max(item._scale.x, item._scale.y, item._scale.z)
+      : Math.max(item.scale.x * this.scaleRatio, item.scale.y, item.scale.z);
+    if (item.dynamicShadow) maxScale *= 2;
+    this.sphere.radius = this.tempRadius * maxScale;
+    this.tempSphere.copy(this.sphere);
+    this.tempSphere.center.add(tempPos);
+    return frustum.intersectsSphere(this.tempSphere);
+  }
+
+  _selectTargetGeo(distance) {
+    if (this.isLOD && !renderer?.shadowMap.autoUpdate) {
+      return this._lods[
+        Math.min(this._lods.length - 1, this.findInterval(distance, LOD_THRESHOLDS))
+      ];
+    }
+    return this;
+  }
+
+  _collectVisibleInstances(instances, frustum, camPos, forceAll) {
+    let minDist = FAR_DISTANCE;
+    const skipFrustum = Boolean(
+      renderer?.shadowMap.autoUpdate || forceAll || !this.useFrustumCulling
+    );
+    const uniquePassed =
+      this.useUniqueFrustumTestFunction != null
+        ? this.useUniqueFrustumTestFunction(frustum)
+        : false;
+
+    this.radixminZ = Infinity;
+    this.radixmaxZ = -Infinity;
+
+    for (let i = 0; i < instances.length; i++) {
+      const item = instances[i];
+      if (item.updateFromSource != null) {
+        item.updateFromSource();
+      }
+      if (item.visible === false || item.opacity === 0) {
+        continue;
+      }
+
+      tempPos.copy(item.position);
+      if (!this._isInstanceVisible(item, frustum, skipFrustum, uniquePassed)) {
+        continue;
+      }
+
+      item._distance = tempPos.distanceTo(camPos);
+      if (item._distance < minDist) {
+        this.boundingSphere.center.copy(this.originalSphere.center).add(item.position);
+        closestPos.copy(item.position);
+        if (!this.vrmScale) {
+          tempQuat.set(item.rotation[0], item.rotation[1], item.rotation[2], item.rotation[3]);
+        }
+        minDist = item._distance;
+      }
+
+      this.visibleWrappers.push(item);
+
+      if (this.transparencySorting) {
+        this.prepareForRadixSorting(item);
+      } else {
+        const targetGeo = this._selectTargetGeo(item._distance);
+        this.updateAttribute(targetGeo, item, targetGeo.instanceCount);
+        targetGeo.instanceCount++;
+      }
+    }
+  }
+
+  _sortAndPackTransparent() {
+    const visible = this.visibleWrappers;
+    if (visible.length === 0) return;
+
+    if (visible.length > 1) {
+      if (this._radixOptions == null || this.previousMax !== this.max) {
+        this._radixOptions = {
+          get: (item) => item.z,
+          aux: new Array(this.max),
+          reversed: true,
+        };
+      }
+      this.previousMax = this.max;
+      this.computeRadix(visible);
+      radixSort(visible, this._radixOptions);
+    }
+
+    for (let i = 0; i < visible.length; i++) {
+      const item = visible[i];
+      const targetGeo = this._selectTargetGeo(item._distance);
+      this.updateAttribute(targetGeo, item, targetGeo.instanceCount);
+      targetGeo.instanceCount++;
+    }
+  }
+
+  _markAttributesForUpload() {
+    const lodCount = this.isLOD ? this._lods.length : 1;
+    const itemKeys = this._itemKeys;
+
+    for (let i = 0; i < lodCount; i++) {
+      const geo = this.isLOD ? this._lods[i] : this;
+      if (geo.instanceCount <= 0) continue;
+
+      const offsetAttr = geo.attributes.offset;
+      setReusableUpdateCount(offsetAttr, geo.instanceCount * offsetAttr.itemSize);
+
+      for (let k = 0; k < itemKeys.length; k++) {
+        const attr = geo.attributes[itemKeys[k]];
+        setReusableUpdateCount(attr, geo.instanceCount * attr.itemSize);
+      }
+    }
+  }
+
   sort(instances, camera = null, forceAll = false) {
+    if (this._canSkipStaticSort(instances, camera, forceAll)) {
+      return;
+    }
+
     this.grow(instances.length);
     this.oldLength = instances.length;
+    this.visibleWrappers.length = 0;
 
-    let minDist = FAR_DISTANCE;
-    this.visibleWrappers = [];
     const frustum = camera?.frustum ? camera.frustum : cameraManager.frustum;
     const camPos = camera ? camera.position : cameraManager.current.position;
 
@@ -202,130 +295,29 @@ export class CustomInstancedGeometry extends InstancedBufferGeometry {
 
     this.instanceCount = 0;
     if (this.isLOD) {
-      this._lods.forEach((lod) => (lod.instanceCount = 0));
+      for (let i = 0; i < this._lods.length; i++) {
+        this._lods[i].instanceCount = 0;
+      }
     }
     if (this.vrmScale) {
       tempQuat.identity();
     }
 
-    let uniquePassed = false;
-    if (this.useUniqueFrustumTestFunction != null) {
-      uniquePassed = this.useUniqueFrustumTestFunction(frustum);
+    this._collectVisibleInstances(instances, frustum, camPos, forceAll);
+    if (this.transparencySorting) {
+      this._sortAndPackTransparent();
     }
-
-    this.radixminZ = Infinity;
-    this.radixmaxZ = -Infinity;
-
-    for (let i = 0; i < instances.length; i++) {
-      const item = instances[i];
-
-      if (item.updateFromSource != null) {
-        item.updateFromSource();
-      }
-
-      if (item.visible === false || item.opacity === 0) {
-        continue;
-      }
-
-      tempPos.copy(item.position);
-
-      let visible;
-      const skipFrustum = renderer?.shadowMap.autoUpdate || forceAll || !this.useFrustumCulling;
-      if (skipFrustum) {
-        if (item.dynamicShadow) continue;
-        visible = true;
-      } else if (uniquePassed) {
-        visible = true;
-      } else {
-        let maxScale = this.vrmScale
-          ? Math.max(item._scale.x, item._scale.y, item._scale.z)
-          : Math.max(item.scale.x * this.scaleRatio, item.scale.y, item.scale.z);
-        if (item.dynamicShadow) maxScale *= 2;
-
-        if (item.customFrustumTest != null) {
-          visible = item.customFrustumTest(frustum);
-        } else {
-          this.sphere.radius = this.tempRadius * maxScale;
-          this.tempSphere.copy(this.sphere);
-          this.tempSphere.center.add(tempPos);
-          visible = frustum.intersectsSphere(this.tempSphere);
-        }
-      }
-
-      if (visible) {
-        item._distance = tempPos.distanceTo(camPos);
-        if (item._distance < minDist) {
-          this.boundingSphere.center.copy(this.originalSphere.center).add(item.position);
-          closestPos.copy(item.position);
-          if (!this.vrmScale) {
-            tempQuat.set(item.rotation[0], item.rotation[1], item.rotation[2], item.rotation[3]);
-          }
-        }
-        minDist = Math.min(minDist, item._distance);
-        this.visibleWrappers.push(item);
-
-        if (this.transparencySorting) {
-          this.prepareForRadixSorting(item);
-        } else {
-          let targetGeo = this;
-          if (this.isLOD && !renderer?.shadowMap.autoUpdate) {
-            targetGeo =
-              this._lods[Math.min(this._lods.length - 1, this.findInterval(item._distance, LOD_THRESHOLDS))];
-          }
-          this.updateAttribute(targetGeo, item, targetGeo.instanceCount);
-          targetGeo.instanceCount++;
-        }
-      }
-    }
-
-    if (this.transparencySorting && this.visibleWrappers.length > 0) {
-      if (this.visibleWrappers.length > 1) {
-        if (this._radixOptions == null || this.previousMax !== this.max) {
-          this._radixOptions = {
-            get: (item) => item.z,
-            aux: new Array(this.max),
-            reversed: true,
-          };
-        }
-        this.previousMax = this.max;
-        this.computeRadix(this.visibleWrappers);
-        radixSort(this.visibleWrappers, this._radixOptions);
-      }
-
-      for (let i = 0; i < this.visibleWrappers.length; i++) {
-        const item = this.visibleWrappers[i];
-        let targetGeo = this;
-        if (this.isLOD && !renderer?.shadowMap.autoUpdate) {
-          targetGeo =
-            this._lods[Math.min(this._lods.length - 1, this.findInterval(item._distance, LOD_THRESHOLDS))];
-        }
-        this.updateAttribute(targetGeo, item, targetGeo.instanceCount);
-        targetGeo.instanceCount++;
-      }
-    }
-
-    const lodCount = this.isLOD ? this._lods.length : 1;
-    for (let i = 0; i < lodCount; i++) {
-      const geo = this.isLOD ? this._lods[i] : this;
-      if (geo.instanceCount > 0) {
-        geo.attributes.offset.updateRanges = [
-          { start: 0, count: geo.instanceCount * geo.attributes.offset.itemSize },
-        ];
-        geo.attributes.offset.needsUpdate = true;
-        for (const key in this.items) {
-          geo.attributes[key].updateRanges = [
-            { start: 0, count: geo.instanceCount * geo.attributes[key].itemSize },
-          ];
-          geo.attributes[key].needsUpdate = true;
-        }
-      }
-    }
+    this._markAttributesForUpload();
 
     if (this.copyBuffer == null && camera) {
-      if (camera.projScreenMatrix != null) {
-        this.projMatrix.copy(camera.projScreenMatrix);
-      } else {
-        this.projMatrix.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
+      const camProj = this._resolveCameraProj(camera);
+      if (camProj) {
+        this.projMatrix.fromArray(camProj);
+        if (this.isStatic) {
+          this._cachedProjElements.set(camProj);
+          this._cachedInstancesLen = instances.length;
+          this._staticDirty = false;
+        }
       }
       this._wMatrix.compose(closestPos, tempQuat, unitScale);
       this.computeClosestDistance(camera);
@@ -338,17 +330,14 @@ export class CustomInstancedGeometry extends InstancedBufferGeometry {
 
   rangeNonSorted(instances) {
     this.instanceCount = instances.length;
-    if (this.instanceCount > 0) {
-      this.attributes.offset.updateRanges = [
-        { start: 0, count: this.instanceCount * this.attributes.offset.itemSize },
-      ];
-      this.attributes.offset.needsUpdate = true;
-      for (const key in this.items) {
-        this.attributes[key].updateRanges = [
-          { start: 0, count: this.instanceCount * this.attributes[key].itemSize },
-        ];
-        this.attributes[key].needsUpdate = true;
-      }
+    if (this.instanceCount <= 0) return;
+
+    const offsetAttr = this.attributes.offset;
+    setReusableUpdateCount(offsetAttr, this.instanceCount * offsetAttr.itemSize);
+    const itemKeys = this._itemKeys;
+    for (let k = 0; k < itemKeys.length; k++) {
+      const attr = this.attributes[itemKeys[k]];
+      setReusableUpdateCount(attr, this.instanceCount * attr.itemSize);
     }
   }
 
@@ -356,78 +345,85 @@ export class CustomInstancedGeometry extends InstancedBufferGeometry {
     const i2 = idx * 2;
     const i3 = idx * 3;
     const i4 = idx * 4;
+    const attrs = geo.attributes;
 
     if (this.vrmScale) {
-      geo.attributes.offset.array[i4] = instance.position.x;
-      geo.attributes.offset.array[i4 + 1] = instance.position.y;
-      geo.attributes.offset.array[i4 + 2] = instance.position.z;
-      geo.attributes.offset.array[i4 + 3] = instance._scale.x;
+      const arr = attrs.offset.array;
+      arr[i4] = instance.position.x;
+      arr[i4 + 1] = instance.position.y;
+      arr[i4 + 2] = instance.position.z;
+      arr[i4 + 3] = instance._scale.x;
     } else {
-      geo.attributes.offset.array[i3] = instance.position.x;
-      geo.attributes.offset.array[i3 + 1] = instance.position.y;
-      geo.attributes.offset.array[i3 + 2] = instance.position.z;
-      geo.attributes.scale.array[i3] = instance.scale.x * this.scaleRatio;
-      geo.attributes.scale.array[i3 + 1] = instance.scale.y;
-      geo.attributes.scale.array[i3 + 2] = instance.scale.z;
+      const offArr = attrs.offset.array;
+      offArr[i3] = instance.position.x;
+      offArr[i3 + 1] = instance.position.y;
+      offArr[i3 + 2] = instance.position.z;
+      const sclArr = attrs.scale.array;
+      sclArr[i3] = instance.scale.x * this.scaleRatio;
+      sclArr[i3 + 1] = instance.scale.y;
+      sclArr[i3 + 2] = instance.scale.z;
     }
 
     if (this.opts.rotationY === true) {
+      const rotArr = attrs.rotationY.array;
       if (this.vrmScale && this.opts.opacity) {
-        geo.attributes.rotationY.array[i2] = instance.rotationY;
-        geo.attributes.rotationY.array[i2 + 1] = instance.opacity;
+        rotArr[i2] = instance.rotationY;
+        rotArr[i2 + 1] = instance.opacity;
       } else {
-        geo.attributes.rotationY.array[idx] = instance.rotationY;
+        rotArr[idx] = instance.rotationY;
       }
     }
 
     if (this.opts.rotation === true) {
-      geo.attributes.rotation.array[i4] = instance.rotation[0];
-      geo.attributes.rotation.array[i4 + 1] = instance.rotation[1];
-      geo.attributes.rotation.array[i4 + 2] = instance.rotation[2];
-      geo.attributes.rotation.array[i4 + 3] = instance.rotation[3];
+      const rotArr = attrs.rotation.array;
+      rotArr[i4] = instance.rotation[0];
+      rotArr[i4 + 1] = instance.rotation[1];
+      rotArr[i4 + 2] = instance.rotation[2];
+      rotArr[i4 + 3] = instance.rotation[3];
     }
 
     if (this.useInstancedColor) {
-      geo.attributes.icolor.array[i3] = instance.color[0];
-      geo.attributes.icolor.array[i3 + 1] = instance.color[1];
-      geo.attributes.icolor.array[i3 + 2] = instance.color[2];
+      const colArr = attrs.icolor.array;
+      colArr[i3] = instance.color[0];
+      colArr[i3 + 1] = instance.color[1];
+      colArr[i3 + 2] = instance.color[2];
     }
 
     if (this.opts.atlas) {
-      geo.attributes.atlas.array[i4] = instance.atlas.x;
-      geo.attributes.atlas.array[i4 + 1] = instance.atlas.y;
-      geo.attributes.atlas.array[i4 + 2] = instance.atlas.z;
-      geo.attributes.atlas.array[i4 + 3] = instance.atlas.w;
+      const atlasArr = attrs.atlas.array;
+      atlasArr[i4] = instance.atlas.x;
+      atlasArr[i4 + 1] = instance.atlas.y;
+      atlasArr[i4 + 2] = instance.atlas.z;
+      atlasArr[i4 + 3] = instance.atlas.w;
     }
 
     if (this.opts.animations) {
-      geo.attributes.animations.array[i4] = instance.animations[0];
-      geo.attributes.animations.array[i4 + 1] = instance.animations[1];
-      geo.attributes.animations.array[i4 + 2] = instance.animations[2];
-      geo.attributes.animations.array[i4 + 3] = instance.animations[3];
+      const animArr = attrs.animations.array;
+      animArr[i4] = instance.animations[0];
+      animArr[i4 + 1] = instance.animations[1];
+      animArr[i4 + 2] = instance.animations[2];
+      animArr[i4 + 3] = instance.animations[3];
     }
 
     if (this.opts.randomID) {
-      geo.attributes.randomID.array[idx] = instance.randomID;
+      attrs.randomID.array[idx] = instance.randomID;
     }
 
     if (this.opts.opacity && !this.vrmScale) {
-      geo.attributes.aOpacity.array[idx] = instance.opacity;
+      attrs.aOpacity.array[idx] = instance.opacity;
     }
 
-    if (this.opts.plugins && this.opts.plugins.length > 0) {
-      for (let p = 0; p < this.opts.plugins.length; p++) {
-        const plugin = this.opts.plugins[p];
-        if (!plugin.attributes) continue;
-        for (const attrName of Object.keys(plugin.attributes)) {
-          const def = plugin.attributes[attrName];
-          if (def.length === 1) {
-            geo.attributes[attrName].array[idx] = instance[attrName];
-          } else {
-            for (let c = 0; c < def.length; c++) {
-              geo.attributes[attrName].array[idx * def.length + c] = instance[attrName][c];
-            }
-          }
+    const compiled = this._compiledPlugins;
+    for (let p = 0; p < compiled.length; p++) {
+      const { attrName, length } = compiled[p];
+      const targetArr = attrs[attrName].array;
+      if (length === 1) {
+        targetArr[idx] = instance[attrName];
+      } else {
+        const val = instance[attrName];
+        const base = idx * length;
+        for (let c = 0; c < length; c++) {
+          targetArr[base + c] = val[c];
         }
       }
     }
@@ -447,7 +443,8 @@ export class CustomInstancedGeometry extends InstancedBufferGeometry {
   updateCopyBuffers() {
     if (this.copyBuffer != null && this.bufferVersion !== this.copyBuffer.bufferVersion) {
       this.attributes.offset = this.copyBuffer.attributes.offset;
-      for (const key in this.items) {
+      for (let k = 0; k < this._itemKeys.length; k++) {
+        const key = this._itemKeys[k];
         this.attributes[key] = this.copyBuffer.attributes[key];
       }
       this.bufferVersion = this.copyBuffer.bufferVersion;
@@ -468,6 +465,7 @@ export class CustomInstancedGeometry extends InstancedBufferGeometry {
           nextArr.set(oldAttr.array);
           const nextAttr = new InstancedBufferAttribute(nextArr, oldAttr.itemSize, oldAttr.normalized);
           nextAttr.setUsage(DynamicDrawUsage);
+          initReusableUpdateRange(nextAttr);
           geo.attributes[attrName] = nextAttr;
           geo.attributes[attrName].needsUpdate = true;
         }
@@ -562,26 +560,33 @@ export class CustomInstancedGeometry extends InstancedBufferGeometry {
           target.attributes[key] = target.copyBuffer.attributes[key];
         }
       } else {
-        target.setAttribute(
-          'offset',
-          new InstancedBufferAttribute(new Float32Array(offsetSize * this.max), offsetSize, false, 1)
+        const offsetAttr = new InstancedBufferAttribute(
+          new Float32Array(offsetSize * this.max),
+          offsetSize,
+          false,
+          1
         );
-        target.attributes.offset.setUsage(DynamicDrawUsage);
+        offsetAttr.setUsage(DynamicDrawUsage);
+        initReusableUpdateRange(offsetAttr);
+        target.setAttribute('offset', offsetAttr);
+
         for (const key in target.items) {
           const TypedArr = target.items[key].type || Float32Array;
-          target.setAttribute(
-            key,
-            new InstancedBufferAttribute(
-              new TypedArr(target.items[key].length * this.max),
-              target.items[key].length,
-              false,
-              1
-            )
+          const attr = new InstancedBufferAttribute(
+            new TypedArr(target.items[key].length * this.max),
+            target.items[key].length,
+            false,
+            1
           );
-          target.attributes[key].setUsage(DynamicDrawUsage);
+          attr.setUsage(DynamicDrawUsage);
+          initReusableUpdateRange(attr);
+          target.setAttribute(key, attr);
         }
       }
 
+      if (i === 0) {
+        this._itemKeys = Object.keys(target.items);
+      }
       if (this.isLOD) {
         this._lods.push(target);
       }

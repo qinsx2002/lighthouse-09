@@ -3,9 +3,9 @@ import { eventBus, Events } from '../config/events.js';
 import { AppState, appState } from '../config/states.js';
 import { runtimeFlags } from '../config/env.js';
 import { getRemainingQuestCount } from '../data/quests.js';
-import { assetLoader } from '../engine/AssetLoader.js';
 import { multiplayer } from '../multiplayer/MultiplayerManager.js';
 import { player } from '../player/Player.js';
+import { interactionManager } from './InteractionManager.js';
 import { CyberCity } from './CyberCity.js';
 import { IntroText } from './IntroText.js';
 import { WorksVideoScreen } from './WorksVideoScreen.js';
@@ -51,10 +51,12 @@ export class MainWorldScene extends Group {
 
     switch (nextState) {
       case AppState.VOID:
+        this.reflector?.setReflectionEnabled(true);
         this.particles.active = false;
         tasks.push(this.videoModule.setState(nextState, opts));
         break;
       case AppState.IDLE:
+        this.reflector?.setReflectionEnabled(true);
         this.colorMachine.active = true;
         this.screenLines.active = true;
         this.proximityChecker.active = true;
@@ -62,12 +64,15 @@ export class MainWorldScene extends Group {
         tasks.push(this.videoModule.setState(nextState, opts));
         break;
       case AppState.WORKS:
+        // WORKS 状态大屏占满视口，关闭地板实时反射 Pass 消除冗余双遍渲染
+        this.reflector?.setReflectionEnabled(false);
         this.workLines.active = true;
         this.particles.active = false;
         tasks.push(this.videoModule.setState(nextState, opts));
         this.add(this.workLines);
         break;
       case AppState.ABOUT:
+        this.reflector?.setReflectionEnabled(true);
         this.remove(this.screenLines);
         this.add(this.aboutLines);
         this.aboutLines.reset();
@@ -75,6 +80,7 @@ export class MainWorldScene extends Group {
         tasks.push(this.videoModule.setState(nextState, opts));
         break;
       case AppState.INFO:
+        this.reflector?.setReflectionEnabled(false);
         tasks.push(this.videoModule.setState(nextState, opts));
         break;
     }
@@ -86,42 +92,41 @@ export class MainWorldScene extends Group {
     this.city = new CyberCity();
     this.add(this.city);
 
-    this.atlasEmojiTexture = await assetLoader.loadTextureAsync('/textures/atlasemoji.png');
-    this.atlasEmojiTexture.generateMipmaps = false;
-
     this.introText = new IntroText();
     this.add(this.introText);
 
     this.videoModule = new WorksVideoScreen();
 
-    await EmojiParticles.preload();
     await Promise.all([
+      EmojiParticles.preload(),
       this.city.preload(),
       this.introText.preload(),
       this.videoModule.preload(),
+      player.preload(),
+      interactionManager.preload(),
     ]);
 
     this.npcs = new NPCManager();
-    await this.npcs.init();
-    multiplayer.setDancers(this.npcs.dancers);
-
     this.djBooth = new DJBooth();
-    await this.djBooth.init();
+    this.colorMachine = new ColorMachine();
+    this.partyDance = new PartyDance();
+    this.proximityChecker = new ProximityGroove();
+
+    await Promise.all([
+      this.npcs.init(),
+      this.djBooth.init(),
+      this.colorMachine.init(),
+      this.partyDance.init(),
+      this.proximityChecker.init(),
+    ]);
+
+    multiplayer.setDancers(this.npcs.dancers);
     this.add(this.djBooth);
     this.djBooth.active = true;
-
-    this.colorMachine = new ColorMachine();
-    await this.colorMachine.init();
     this.add(this.colorMachine);
     this.colorMachine.active = false;
-
-    this.partyDance = new PartyDance();
-    await this.partyDance.init();
     this.add(this.partyDance);
     this.partyDance.active = false;
-
-    this.proximityChecker = new ProximityGroove();
-    await this.proximityChecker.init();
     this.add(this.proximityChecker);
     this.proximityChecker.active = false;
   }

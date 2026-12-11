@@ -18,11 +18,11 @@ import { avatarFactory } from '../avatar/AvatarFactory.js';
 import { EmojiParticles } from '../world/ParticleSystem.js';
 
 const tempColor = new Color();
-const DEFAULT_PARTY_HOST = 'tongue-require.samsy.workers.dev';
+// 移除硬编码原作者 PartyKit 地址：未配置 VITE_PARTY_HOST 或 ?partyHost= 时优雅保持本地单机模式
 const PARTY_HOST =
-  (typeof queryParams?.partyHost === 'string' && queryParams.partyHost) ||
-  import.meta.env?.VITE_PARTY_HOST ||
-  DEFAULT_PARTY_HOST;
+  (typeof queryParams?.partyHost === 'string' && queryParams.partyHost.trim()) ||
+  (import.meta.env?.VITE_PARTY_HOST || '').trim() ||
+  '';
 const MAX_REMOTE_PARTICLE_EMITTERS = 7;
 const IDLE_TIMEOUT_SECONDS = 300;
 const POSITION_SYNC_INTERVAL_MS = 50; // 20Hz throttle for continuous movement
@@ -106,13 +106,13 @@ class MultiplayerManager {
       if (dist > this.positionThreshold) {
         const tXZ = Math.min(1, this.interpolationSpeed * dt);
         const tY = Math.min(1, this.interpolationSpeed * dt * 3);
-        avatar.position = {
-          x: this.lerp(curPos.x, targetPos.x, tXZ),
-          y: this.lerp(curPos.y, targetPos.y, tY),
-          z: this.lerp(curPos.z, targetPos.z, tXZ),
-        };
+        curPos.x = this.lerp(curPos.x, targetPos.x, tXZ);
+        curPos.y = this.lerp(curPos.y, targetPos.y, tY);
+        curPos.z = this.lerp(curPos.z, targetPos.z, tXZ);
       } else {
-        avatar.position = { ...targetPos };
+        curPos.x = targetPos.x;
+        curPos.y = targetPos.y;
+        curPos.z = targetPos.z;
       }
 
       const rotDiff = this.getShortestRotationDiff(curRot, targetRot);
@@ -138,6 +138,11 @@ class MultiplayerManager {
 
   connect() {
     if (this.attemptConnect === true) return;
+    if (!this.host) {
+      // 未配置多人主机时静默停留在单机模式，不发起无效外网 WebSocket 请求
+      this.isConnected = false;
+      return;
+    }
     this.attemptConnect = true;
 
     try {
@@ -232,6 +237,13 @@ class MultiplayerManager {
       case 'character-joined':
       case 'character-updated':
         this.updateMultiPlayer(msg.character);
+        break;
+      case 'batch-updated':
+        if (Array.isArray(msg.characters)) {
+          for (let i = 0; i < msg.characters.length; i++) {
+            this.updateMultiPlayer(msg.characters[i]);
+          }
+        }
         break;
       case 'character-left':
         this.removePlayerAvatar(msg.characterId);
@@ -359,7 +371,13 @@ class MultiplayerManager {
       const avatar = this.playerAvatars.get(data.id);
       if (data.timestamp < avatar.timestamp) return;
 
-      avatar.targetPosition = { x: data.x, y: data.y, z: data.z };
+      if (avatar.targetPosition) {
+        avatar.targetPosition.x = data.x;
+        avatar.targetPosition.y = data.y;
+        avatar.targetPosition.z = data.z;
+      } else {
+        avatar.targetPosition = { x: data.x, y: data.y, z: data.z };
+      }
       avatar.targetRotation = data.direction;
       if (data.animation && data.animation !== avatar.currentAnimation) {
         avatar.animate(data.animation);
@@ -367,7 +385,13 @@ class MultiplayerManager {
       }
       avatar.timestamp = data.timestamp;
       tempColor.set(data.color);
-      avatar.color = [tempColor.r, tempColor.g, tempColor.b];
+      if (Array.isArray(avatar.color)) {
+        avatar.color[0] = tempColor.r;
+        avatar.color[1] = tempColor.g;
+        avatar.color[2] = tempColor.b;
+      } else {
+        avatar.color = [tempColor.r, tempColor.g, tempColor.b];
+      }
       avatar.emissiveAndFaceIndex = data.emissiveAndFaceIndex || [1.5, 0, 0, 0];
       this.checkProximity(false);
     } else if (data.id !== this.playerId && this.creationList[data.id] === undefined) {
@@ -402,20 +426,18 @@ class MultiplayerManager {
         this.playerAvatars.set(data.id, avatar);
 
         if (activeRemoteParticles < MAX_REMOTE_PARTICLE_EMITTERS) {
+          avatar.lastPosition = {
+            x: avatar.position.x,
+            y: avatar.position.y,
+            z: avatar.position.z,
+          };
           avatar.particles = new EmojiParticles(avatar, () => {
-            let moved = false;
-            if (
-              avatar.lastPosition != null &&
-              (Math.abs(avatar.lastPosition.z - avatar.position.z) > 0.01 ||
-                Math.abs(avatar.lastPosition.x - avatar.position.x) > 0.01)
-            ) {
-              moved = true;
-            }
-            avatar.lastPosition = {
-              x: avatar.position.x,
-              y: avatar.position.y,
-              z: avatar.position.z,
-            };
+            const moved =
+              Math.abs(avatar.lastPosition.z - avatar.position.z) > 0.01 ||
+              Math.abs(avatar.lastPosition.x - avatar.position.x) > 0.01;
+            avatar.lastPosition.x = avatar.position.x;
+            avatar.lastPosition.y = avatar.position.y;
+            avatar.lastPosition.z = avatar.position.z;
             return moved;
           });
           avatar.particles.active = true;

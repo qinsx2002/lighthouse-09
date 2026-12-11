@@ -4,7 +4,9 @@ import {
   IS_EDITOR_MODE,
   IS_GAMEBOY_MODE,
   IS_MOBILE,
+  PIXEL_RATIO,
   canvas,
+  queryParams,
   runtimeFlags,
   setEngineStat,
   setLowPowerMode,
@@ -13,6 +15,7 @@ import {
   updateFpsStat,
   updateRenderMsStat,
 } from '../config/env.js';
+import { AdaptiveQualityController } from './AdaptiveQuality.js';
 import { globals } from './Globals.js';
 import { mainScene } from './MainScene.js';
 import { renderer } from './Renderer.js';
@@ -34,6 +37,23 @@ export class WorldApp {
   constructor() {
     this.perfFrame = 0;
     this.perf = 0;
+    this.adaptiveQuality = new AdaptiveQualityController({
+      enabled: queryParams.drs !== false,
+      isMobile: IS_MOBILE,
+      lowPowerMode: runtimeFlags.lowPowerMode,
+      forcedQuality: typeof queryParams.quality === 'string' ? queryParams.quality : undefined,
+    });
+    this.adaptiveQuality.onChange((tier) => {
+      this._applyQualityTier(tier);
+    });
+  }
+
+  _applyQualityTier(tier) {
+    if (renderer) {
+      renderer.setPixelRatio(Math.max(0.5, PIXEL_RATIO * tier.dprScale));
+    }
+    postProcessing.setPixelRatioScale(tier.dprScale);
+    this.root?.world?.reflector?.setResolutionScale?.(tier.reflectionScale);
   }
 
   async preload() {
@@ -44,6 +64,7 @@ export class WorldApp {
     if (IS_MOBILE === true) {
       const isLowPower = await detectLowPowerMode();
       setLowPowerMode(isLowPower);
+      this.adaptiveQuality.setLowPowerMode(isLowPower);
     } else {
       initKonamiCode(() => {
         if (runtimeFlags.secretUnlocked !== true) {
@@ -52,19 +73,18 @@ export class WorldApp {
       });
     }
 
-    // 先确保全局噪声与表情贴图就绪，避免场景模块初始化材质节点时读取到 null 纹理
-    await globals.preload().then(() => {
-      progress += 10;
-      eventBus.emit(Events.PRELOAD, progress);
-    });
-
-    tasks.push(
+    // 先并发完成全局贴图与渲染器后端初始化，彻底消除场景模块调用 renderer.initTexture() 的竞态
+    await Promise.all([
+      globals.preload().then(() => {
+        progress += 10;
+        eventBus.emit(Events.PRELOAD, progress);
+      }),
       renderer.init().then(() => {
         setEngineStat(renderer?.backend?.isWebGPUBackend === true ? 'WebGPU' : 'WebGL');
         progress += 15;
         eventBus.emit(Events.PRELOAD, progress);
-      })
-    );
+      }),
+    ]);
 
     tasks.push(
       audioManager.preload().then(() => {
@@ -93,6 +113,8 @@ export class WorldApp {
         eventBus.emit(Events.PRELOAD, progress);
       })
     );
+
+    tasks.push(collisionManager.preloadBaked());
 
     return Promise.all(tasks);
   }
@@ -235,6 +257,7 @@ export class WorldApp {
     this.perf = now;
 
     if (runtimeFlags.renderPaused === false) {
+      this.adaptiveQuality.update(dt, fps);
       eventBus.emit(Events.PRE_RENDER, mainScene, cameraManager.current);
       postProcessing.render(mainScene, cameraManager.current, dt);
       renderer.info.render.manualFrame = (renderer.info.render.manualFrame || 0) + 1;

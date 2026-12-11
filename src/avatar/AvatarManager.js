@@ -24,9 +24,8 @@ import { collisionManager } from '../engine/CollisionManager.js';
 import { globals } from '../engine/Globals.js';
 import { CustomInstancedGeometry } from '../graphics/InstancedGeometry.js';
 import { PluginBasicNodeMaterial } from '../graphics/NodeMaterialPlugins.js';
-import { VRMBakerBase } from './VRMBakerBase.js';
-import { vrmAnimationStore } from './VRMAnimationStore.js';
-import { webWorkerBaker } from './WebWorkerBaker.js';
+import { bakedAtlasLoader, normalizeBaseUrl } from './BakedAtlasLoader.js';
+import { updateRootSkeleton } from './skeletonUtils.js';
 import { AvatarSkinningMaterial } from './AvatarSkinningMaterial.js';
 
 const tempSize = new Vector3();
@@ -37,18 +36,40 @@ const dummyQuat = new Quaternion();
 
 class VRMBuilder {
   constructor() {
-    this.bakerAbstract = null;
+    this._bakedMetaCache = new Map();
   }
 
-  async build(gltf, name) {
-    this.setLocalScale(gltf);
-    const baked = await webWorkerBaker.prepare(name, gltf);
-    gltf.userData.vrm.globalMeta = baked;
-    if (this.bakerAbstract == null) {
-      this.bakerAbstract = new VRMBakerBase();
+  async resolveBakedAtlas(baseUrl, gltf) {
+    if (this._bakedMetaCache.has(baseUrl)) {
+      return this._bakedMetaCache.get(baseUrl);
     }
-    this.bakerAbstract.updateSkeleton(gltf.scene, baked.boneMap);
-    gltf.userData.name = name;
+
+    const loadTask = (async () => {
+      // 优先命中离线预烘焙的 3x4 Half-Float 图集，跳过主线程与 Worker CPU 烘焙
+      const prebaked = await bakedAtlasLoader.tryLoad(baseUrl);
+      if (prebaked) {
+        return prebaked;
+      }
+      // 仅对外部未知自定义 VRM 按需动态加载 Worker 烘焙管线与 1.7MB 动画源数据
+      const { webWorkerBaker } = await import('./WebWorkerBaker.js');
+      return webWorkerBaker.prepare(baseUrl, gltf);
+    })();
+
+    this._bakedMetaCache.set(baseUrl, loadTask);
+    try {
+      return await loadTask;
+    } catch (err) {
+      this._bakedMetaCache.delete(baseUrl);
+      throw err;
+    }
+  }
+
+  async build(gltf, cacheKey, baseUrl) {
+    this.setLocalScale(gltf);
+    const baked = await this.resolveBakedAtlas(baseUrl, gltf);
+    gltf.userData.vrm.globalMeta = baked;
+    updateRootSkeleton(gltf.scene, baked.boneMap);
+    gltf.userData.name = cacheKey;
     return gltf;
   }
 
@@ -73,8 +94,8 @@ class VRMBuilder {
 const vrmBuilder = new VRMBuilder();
 
 class GPUAvatarBuilder {
-  async get(gltf, name, options = {}) {
-    const built = await vrmBuilder.build(gltf, name);
+  async get(gltf, cacheKey, baseUrl, options = {}) {
+    const built = await vrmBuilder.build(gltf, cacheKey, baseUrl);
     const vrmName = built.userData.name;
     const vrm = built.userData.vrm;
     const plugins = options?.plugins ?? [];
@@ -117,6 +138,7 @@ class GPUAvatarBuilder {
         metadata: globalMeta.metadata,
         scale: worldScale,
         additionalMetas: globalMeta.additionalMeta,
+        bakeFps: globalMeta.fps,
         plugins: matPlugins,
         color: options.color ?? false,
         needsOutline: obj.needOutline,
@@ -190,7 +212,7 @@ class GPUAvatarBuilder {
     if (src.toneMapped !== undefined) dst.toneMapped = src.toneMapped;
   }
 
-  getHigh(gltf, options = {}) {
+  async getHigh(gltf, options = {}) {
     const vrm = gltf.userData.vrm;
     this.replaceMeshes(vrm.scene, options);
     vrm.scene.isHighQuality = true;
@@ -199,11 +221,11 @@ class GPUAvatarBuilder {
     vrm.scene.boundingSphere = this.computeBoundingSphere(vrm.scene);
     const mixer = new AnimationMixer(vrm.scene);
     vrm.scene.mixer = mixer;
-    this.setupPossibleActions(vrm, mixer);
+    await this.setupPossibleActions(vrm, mixer);
     return gltf;
   }
 
-  setupPossibleActions(vrm, mixer) {
+  async setupPossibleActions(vrm, mixer) {
     if (vrm.scene.possibleClips != null) {
       mixer.stopAllAction();
       for (const clip of vrm.scene.possibleClips) mixer.uncacheClip(clip);
@@ -216,6 +238,11 @@ class GPUAvatarBuilder {
       vrm.update(0);
     }
 
+    const [{ VRMBakerBase }, { vrmAnimationStore }] = await Promise.all([
+      import('./VRMBakerBase.js'),
+      import('./VRMAnimationStore.js'),
+    ]);
+    await vrmAnimationStore.ensureLoaded();
     const baker = new VRMBakerBase();
     baker.setAnimationJson(vrmAnimationStore.animations);
     const clips = baker.prepareAnimations(vrm);
@@ -529,11 +556,9 @@ class AvatarManager extends Group {
     this.add(this.gpuq);
 
     this.gpuqMeshes = {};
-    this.sortingWrappers = {};
+    this.gpuqMeshList = [];
+    this.sortingBuckets = new Map();
     this.wrappers = [];
-
-    const defaultAnims = { ...vrmAnimationStore.loadDefault().anims };
-    vrmAnimationStore.setAnimationJSON(defaultAnims);
 
     this.preRenderEvent = this.preRender.bind(this);
     eventBus.on(Events.PRE_RENDER, this.preRenderEvent);
@@ -541,17 +566,18 @@ class AvatarManager extends Group {
 
   async init(url, opts = { gpu: false }) {
     let targetMesh;
+    const baseUrl = normalizeBaseUrl(url);
     let cacheKey = url;
 
     if (opts.gpu === false) {
-      const gltf = await assetLoader.loadVRM(url);
+      const gltf = await assetLoader.loadVRM(baseUrl);
       if (opts.loadingCallback) opts.loadingCallback(gltf);
       const group = new Group();
-      targetMesh = gpuAvatarBuilder.getHigh(gltf, opts);
+      targetMesh = await gpuAvatarBuilder.getHigh(gltf, opts);
       group.add(targetMesh.scene);
       this.highq.add(group);
     } else {
-      cacheKey = `${url}?gpu=true`;
+      cacheKey = `${baseUrl}?gpu=true`;
       if (opts.plugins && opts.plugins.length > 0) {
         const pluginStr = this.getPluginString(opts.plugins);
         opts.pluginString = pluginStr;
@@ -565,11 +591,15 @@ class AvatarManager extends Group {
       if (this.gpuqMeshes[cacheKey] == null) {
         assetLoader.lock(cacheKey);
         try {
-          const gltf = await assetLoader.loadVRMRaw(cacheKey);
+          const gltf = await assetLoader.loadVRMRaw(baseUrl, cacheKey);
           if (opts.loadingCallback) opts.loadingCallback(gltf);
-          targetMesh = await gpuAvatarBuilder.get(gltf, cacheKey, opts);
+          targetMesh = await gpuAvatarBuilder.get(gltf, cacheKey, baseUrl, opts);
           this.gpuq.add(targetMesh);
           this.gpuqMeshes[cacheKey] = targetMesh;
+          this.gpuqMeshList.push(targetMesh);
+          if (!this.sortingBuckets.has(cacheKey)) {
+            this.sortingBuckets.set(cacheKey, []);
+          }
         } finally {
           assetLoader.unlock(cacheKey);
         }
@@ -579,6 +609,10 @@ class AvatarManager extends Group {
     }
 
     targetMesh.name = cacheKey;
+    return this.createWrapper(targetMesh, opts);
+  }
+
+  createWrapper(targetMesh, opts = {}) {
     const wrapper = new AvatarWrapper(targetMesh, opts);
     wrapper.animate('IDLE');
     if (opts.gpu === true) {
@@ -595,17 +629,23 @@ class AvatarManager extends Group {
   }
 
   preRender(_scene, camera) {
-    this.sortingWrappers = {};
+    for (const bucket of this.sortingBuckets.values()) {
+      bucket.length = 0;
+    }
     for (let i = 0; i < this.wrappers.length; i++) {
       const w = this.wrappers[i];
-      if (w.visible && w.isGPU) {
-        if (!this.sortingWrappers[w.vrmName]) this.sortingWrappers[w.vrmName] = [];
-        this.sortingWrappers[w.vrmName].push(w);
+      if (!w.visible || !w.isGPU) continue;
+      let bucket = this.sortingBuckets.get(w.vrmName);
+      if (!bucket) {
+        bucket = [];
+        this.sortingBuckets.set(w.vrmName, bucket);
       }
+      bucket.push(w);
     }
 
-    Object.values(this.gpuqMeshes).forEach((meshGroup) => {
-      const bucket = this.sortingWrappers[meshGroup.name];
+    for (let m = 0; m < this.gpuqMeshList.length; m++) {
+      const meshGroup = this.gpuqMeshList[m];
+      const bucket = this.sortingBuckets.get(meshGroup.name);
       if (bucket && bucket.length > 0) {
         meshGroup.instanceCount = bucket.length;
         meshGroup.visible = true;
@@ -628,7 +668,7 @@ class AvatarManager extends Group {
       } else {
         meshGroup.visible = false;
       }
-    });
+    }
   }
 
   getPluginString(plugins) {

@@ -1,0 +1,24 @@
+{
+  "version": 1,
+  "format": "affine3x4-f16",
+  "fps": 30,
+  "texelsPerBone": 3,
+  "entries": {
+    "/vrm/owo3.vrm": {
+      "metaUrl": "/baked/owo3.atlas.meta.json",
+      "binUrl": "/baked/owo3.atlas.f16.bin",
+      "width": 144,
+      "height": 678,
+      "bytes": 781056,
+      "clips": 20
+    },
+    "/vrm/owo7.vrm": {
+      "metaUrl": "/baked/owo7.atlas.meta.json",
+      "binUrl": "/baked/owo7.atlas.f16.bin",
+      "width": 144,
+      "height": 678,
+      "bytes": 781056,
+      "clips": 20
+    }
+  }
+}

@@ -1,9 +1,11 @@
 import {
+  DataTexture,
   DoubleSide,
   LinearFilter,
   Mesh,
   Object3D,
   PlaneGeometry,
+  RGBAFormat,
   SRGBColorSpace,
   VideoTexture,
 } from 'three/webgpu';
@@ -20,6 +22,7 @@ import {
 } from '../config/constants.js';
 import { IS_DESKTOP, IS_IOS, IS_MOBILE, SUPPORTS_WEBM, useCdn } from '../config/env.js';
 import { AppState, appState } from '../config/states.js';
+import { assetLoader } from '../engine/AssetLoader.js';
 import { globals } from '../engine/Globals.js';
 import { PluginBasicNodeMaterial, videoTransitionPlugin } from '../graphics/NodeMaterialPlugins.js';
 import { WorksText3D } from './WorksText3D.js';
@@ -34,10 +37,23 @@ function createOrderedWorksData() {
 
 export const orderedWorksData = createOrderedWorksData();
 
-const LOADING_VIDEO_URL = '/videos/loading.mp4';
+// 严格限制最多 3 个活跃视频解码器（prev / current / next），防止 iOS Safari 硬件解码器爆仓
+const MAX_VIDEO_LRU_SLOTS = 3;
 
 function easeInOutQuad(t) {
   return t < 0.5 ? 2 * t * t : -1 + (4 - 2 * t) * t;
+}
+
+function getPosterUrl(project) {
+  const base = project.video.replace(/\.(mp4|webm)$/i, '');
+  return `/videos/posters/${base}.webp`;
+}
+
+function createFallbackTexture() {
+  const tex = new DataTexture(new Uint8Array([8, 8, 12, 255]), 1, 1, RGBAFormat);
+  tex.colorSpace = SRGBColorSpace;
+  tex.needsUpdate = true;
+  return tex;
 }
 
 export class WorksVideoScreen extends Object3D {
@@ -47,29 +63,27 @@ export class WorksVideoScreen extends Object3D {
     this._cacheNextIndex = 1;
     this.currentDirection = 0;
     this.currentData = null;
-    this.videoLoadingTexture = null;
+    this.fallbackTexture = createFallbackTexture();
+    this.posterCache = new Map();
     this.scroller = null;
     this.updateEvent = null;
     this.keyDownEvent = null;
+    this._isWorkActive = false;
+
+    this._onVisibility = (visible) => {
+      if (!visible) {
+        this.pauseAllVideos();
+      } else if (this._isWorkActive) {
+        this.playActiveVideos();
+      }
+    };
+    eventBus.on(Events.VISIBILITY, this._onVisibility);
   }
 
   async preload() {
-    const blob = await fetch(LOADING_VIDEO_URL).then((r) => r.blob());
-    const blobUrl = URL.createObjectURL(blob);
-    const video = document.createElement('video');
-    video.crossOrigin = 'anonymous';
-    video.src = blobUrl;
-    video.loop = true;
-    video.muted = true;
-    video.playsInline = true;
-
-    this.videoLoadingTexture = new VideoTexture(video);
-    this.videoLoadingTexture.minFilter = LinearFilter;
-    this.videoLoadingTexture.magFilter = LinearFilter;
-    this.videoLoadingTexture.colorSpace = SRGBColorSpace;
-    video.play().catch(console.warn);
-
+    // 取消首屏下载 loading.mp4 及 Blob URL 泄漏，直接用 0 阻塞首帧 WebP Poster 秒开大屏
     this.init();
+    this.loadPosterIfNeeded(0);
   }
 
   init() {
@@ -93,17 +107,14 @@ export class WorksVideoScreen extends Object3D {
       side: DoubleSide,
     });
 
-    this.initVideo(orderedWorksData.content[0], 0);
-    this.activeVideoIndices.add(0);
-
-    this.material.videoMap = this.videoTextureCache.get(0);
-    this.material.videoMap2 = this.videoTextureCache.get(1) || this.videoLoadingTexture;
+    this.material.videoMap = this.fallbackTexture;
+    this.material.videoMap2 = this.fallbackTexture;
     this.material.noiseTex = globals.noiseTex;
     this.material.transition = 0;
     this.material.isTransitionning = 0;
     this.material.intensity = 1;
 
-    this.videoMesh = new Mesh(new PlaneGeometry(1, 1, 5, 5), this.material);
+    this.videoMesh = new Mesh(new PlaneGeometry(1, 1, 1, 1), this.material);
     this.videoMesh.material.emissiveNode = vec4(0, 0, 0, 1);
     this.videoMesh.scale.set(WORLD_FOG_RADIUS, WORLD_FOG_RADIUS, 1);
     this.videoMesh.rotation.y = Math.PI;
@@ -121,6 +132,66 @@ export class WorksVideoScreen extends Object3D {
     this.resize();
   }
 
+  loadPosterIfNeeded(index) {
+    if (index < 0 || index >= this.contentLength) return this.fallbackTexture;
+    if (this.posterCache.has(index)) {
+      return this.posterCache.get(index);
+    }
+    const project = orderedWorksData.content[index];
+    const tex = assetLoader.loadTexture(getPosterUrl(project));
+    tex.minFilter = LinearFilter;
+    tex.magFilter = LinearFilter;
+    tex.generateMipmaps = false;
+    tex.colorSpace = SRGBColorSpace;
+    this.posterCache.set(index, tex);
+
+    if (index === this._cacheCurrentIndex && !this.videoTextureCache.get(index)?.loaded) {
+      this.material.videoMap = tex;
+    } else if (index === this._cacheNextIndex && !this.videoTextureCache.get(index)?.loaded) {
+      this.material.videoMap2 = tex;
+    }
+    return tex;
+  }
+
+  _touchLru(index) {
+    if (!this.videoCache.has(index)) return;
+    const video = this.videoCache.get(index);
+    this.videoCache.delete(index);
+    this.videoCache.set(index, video);
+  }
+
+  _evictLruIfNeeded() {
+    while (this.videoCache.size > MAX_VIDEO_LRU_SLOTS) {
+      let victimKey = null;
+      for (const key of this.videoCache.keys()) {
+        if (!this.activeVideoIndices.has(key)) {
+          victimKey = key;
+          break;
+        }
+      }
+      if (victimKey == null) break;
+      this._releaseVideoSlot(victimKey);
+    }
+  }
+
+  _releaseVideoSlot(index) {
+    const video = this.videoCache.get(index);
+    if (video) {
+      video.pause();
+      video.removeAttribute('src');
+      video.load();
+      if (IS_MOBILE && video.parentNode) {
+        video.parentNode.removeChild(video);
+      }
+      this.videoCache.delete(index);
+    }
+    const tex = this.videoTextureCache.get(index);
+    if (tex) {
+      tex.dispose();
+      this.videoTextureCache.delete(index);
+    }
+  }
+
   initVideo(project, index) {
     const video = document.createElement('video');
     video.crossOrigin = 'anonymous';
@@ -131,6 +202,7 @@ export class WorksVideoScreen extends Object3D {
     video.src = src;
     video.loop = true;
     video.muted = true;
+    video.preload = 'auto';
     video.setAttribute('playsinline', '');
     video.playsInline = true;
 
@@ -142,30 +214,41 @@ export class WorksVideoScreen extends Object3D {
 
     let ready = false;
     video.addEventListener('canplay', () => {
-      if (ready) return;
-      if (this.activeVideoIndices.has(index)) {
-        if (IS_MOBILE && IS_IOS) {
-          document.body.appendChild(video);
-          video.style.width = '5px';
-          video.style.height = '5px';
-        }
-        video.play().catch(console.warn);
-      }
+      if (ready || !this.videoCache.has(index)) return;
       tex.loaded = true;
-      this.updateVideoTextures(this._cacheCurrentIndex, this._cacheNextIndex);
       ready = true;
+      if (this._isWorkActive && this.activeVideoIndices.has(index)) {
+        this._attachAndPlayVideo(video);
+      }
+      this._applyBoundTextures(this._cacheCurrentIndex, this._cacheNextIndex);
     });
 
     video.load();
     this.videoCache.set(index, video);
     this.videoTextureCache.set(index, tex);
+    this._evictLruIfNeeded();
     return { video, videoTexture: tex };
   }
 
-  loadVideoIfNeeded(index) {
-    if (!this.videoCache.has(index) && index < this.contentLength && index >= 0) {
-      this.initVideo(orderedWorksData.content[index], index);
+  _attachAndPlayVideo(video) {
+    if (IS_MOBILE && IS_IOS && !video.parentNode) {
+      document.body.appendChild(video);
+      video.style.width = '5px';
+      video.style.height = '5px';
     }
+    video.play().catch((err) => {
+      console.debug('[WorksVideoScreen] Video playback deferred:', err);
+    });
+  }
+
+  loadVideoIfNeeded(index) {
+    if (index < 0 || index >= this.contentLength) return;
+    this.loadPosterIfNeeded(index);
+    if (this.videoCache.has(index)) {
+      this._touchLru(index);
+      return;
+    }
+    this.initVideo(orderedWorksData.content[index], index);
   }
 
   pauseInactiveVideos() {
@@ -183,29 +266,31 @@ export class WorksVideoScreen extends Object3D {
     this.activeVideoIndices.forEach((idx) => {
       const video = this.videoCache.get(idx);
       if (video && video.paused) {
-        if (IS_MOBILE && IS_IOS) {
-          document.body.appendChild(video);
-          video.style.width = '5px';
-          video.style.height = '5px';
-        }
-        video.play().catch(console.warn);
+        this._attachAndPlayVideo(video);
       }
     });
   }
 
-  updateVideoTextures(curIdx, nextIdx) {
-    this.loadVideoIfNeeded(curIdx);
-    this.loadVideoIfNeeded(nextIdx);
+  _applyBoundTextures(curIdx, nextIdx) {
     const texA = this.videoTextureCache.get(curIdx);
     const texB = this.videoTextureCache.get(nextIdx);
+    const posterA = this.loadPosterIfNeeded(curIdx);
+    const posterB = this.loadPosterIfNeeded(nextIdx);
 
-    if (texA && texB) {
-      this.material.videoMap = texA.loaded ? texA : this.videoLoadingTexture;
-      this.material.videoMap2 = texB.loaded ? texB : this.videoLoadingTexture;
-      this.activeVideoIndices.clear();
-      this.activeVideoIndices.add(curIdx);
-      this.activeVideoIndices.add(nextIdx);
-      this.pauseInactiveVideos();
+    this.material.videoMap = texA?.loaded ? texA : posterA;
+    this.material.videoMap2 = texB?.loaded ? texB : posterB;
+  }
+
+  updateVideoTextures(curIdx, nextIdx) {
+    this.activeVideoIndices.clear();
+    this.activeVideoIndices.add(curIdx);
+    this.activeVideoIndices.add(nextIdx);
+
+    this.loadVideoIfNeeded(curIdx);
+    this.loadVideoIfNeeded(nextIdx);
+    this._applyBoundTextures(curIdx, nextIdx);
+    this.pauseInactiveVideos();
+    if (this._isWorkActive) {
       this.playActiveVideos();
     }
     this._cacheCurrentIndex = curIdx;
@@ -274,8 +359,9 @@ export class WorksVideoScreen extends Object3D {
       this.text.hide(this.currentDirection);
     }
 
-    const prefetchIdx = (this.currentProjectIndex + 2) % this.contentLength;
-    this.loadVideoIfNeeded(prefetchIdx);
+    // 预热第 3 槽 Poster（解码器严格控制在 3 槽 LRU 内，切页不触发多余下载）
+    const prefetchIdx = (this.currentProjectIndex + 1) % this.contentLength;
+    this.loadPosterIfNeeded(prefetchIdx);
   }
 
   transitionToProject(direction, explicitIndex = null) {
@@ -314,6 +400,7 @@ export class WorksVideoScreen extends Object3D {
   }
 
   activateWork() {
+    this._isWorkActive = true;
     if (this.scroller == null) {
       this.scroller = new VirtualScroll();
       this._onWheelScroll = (e) => {
@@ -323,12 +410,16 @@ export class WorksVideoScreen extends Object3D {
       };
       this.scroller.on(this._onWheelScroll);
     }
-    this.playActiveVideos();
+    this.updateVideoTextures(
+      this.currentProjectIndex,
+      (this.currentProjectIndex + 1) % this.contentLength
+    );
     if (this.text) this.add(this.text);
     this.addEvents();
   }
 
   desactivateWork() {
+    this._isWorkActive = false;
     if (this.scroller != null) {
       if (this._onWheelScroll) {
         this.scroller.off(this._onWheelScroll);
@@ -394,15 +485,14 @@ export class WorksVideoScreen extends Object3D {
   }
 
   dispose() {
+    eventBus.off(Events.VISIBILITY, this._onVisibility);
     this.removeEvents();
-    this.videoCache.forEach((video) => {
-      video.pause();
-      video.src = '';
-      if (IS_MOBILE && video.parentNode) video.parentNode.removeChild(video);
-    });
-    this.videoTextureCache.forEach((tex) => tex.dispose());
-    this.videoCache.clear();
-    this.videoTextureCache.clear();
+    for (const key of [...this.videoCache.keys()]) {
+      this._releaseVideoSlot(key);
+    }
+    this.posterCache.forEach((tex) => tex.dispose());
+    this.posterCache.clear();
+    this.fallbackTexture.dispose();
     if (this.scroller) {
       this.scroller.destroy();
       this.scroller = null;

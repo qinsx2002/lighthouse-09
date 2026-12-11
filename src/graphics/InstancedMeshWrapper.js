@@ -73,7 +73,7 @@ export class InstancedMeshWrapper extends PipelineMesh {
       for (let i = 0; i < this.wrapperFlagUpdates.length; i++) {
         this.geometry.updateNonSorted(this.wrapperFlagUpdates[i]);
       }
-      this.wrapperFlagUpdates = [];
+      this.wrapperFlagUpdates.length = 0;
       this.geometry.rangeNonSorted(this.instances);
     }
 
@@ -108,6 +108,7 @@ export class InstancedMeshWrapper extends PipelineMesh {
 
     const proxy = new InstanceProxy(this, this.geometry, id, config);
     this.instances.push(proxy);
+    this.geometry.markStaticDirty?.();
     if (!this.geometry.useSorting) {
       this.wrapperFlagUpdates.push(proxy);
     }
@@ -115,11 +116,13 @@ export class InstancedMeshWrapper extends PipelineMesh {
   }
 
   wrapperUpdate(proxy) {
+    this.geometry?.markStaticDirty?.();
     this.wrapperFlagUpdates.push(proxy);
   }
 
   remove(proxy) {
     if (this.geometry == null) return;
+    this.geometry.markStaticDirty?.();
     if (!this.geometry.useSorting) {
       const usedIdx = this.usedIndexes.indexOf(proxy.id);
       if (usedIdx !== -1) this.usedIndexes.splice(usedIdx, 1);
@@ -167,8 +170,9 @@ export class InstancedMeshWrapper extends PipelineMesh {
     }
     this.count = -1;
     this.instancesCount = 0;
-    this.usedIndexes = [];
-    this.nonUsedIndexes = [];
-    this.wrapperFlagUpdates = [];
+    this.usedIndexes.length = 0;
+    this.nonUsedIndexes.length = 0;
+    this.wrapperFlagUpdates.length = 0;
+    this.geometry?.markStaticDirty?.();
   }
 }

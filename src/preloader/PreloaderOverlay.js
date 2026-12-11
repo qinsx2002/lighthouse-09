@@ -3,14 +3,31 @@ import preloaderAtlas from '../data/preloaderAtlas.json';
 import { SpriteSheetPlayer } from './SpriteSheetPlayer.js';
 
 const PRELOADER_FPS = 24;
-const MIN_DISPLAY_DURATION_MS = 4000;
-const FADE_OUT_DURATION_SECONDS = 0.5;
-const PRELOADER_IMAGE_PATH = `${import.meta.env.BASE_URL}preloader/preloader.png`;
+const MIN_DISPLAY_DURATION_MS = 300;
+const FADE_OUT_DURATION_SECONDS = 0.45;
+const PRELOADER_WEBP_PATH = `${import.meta.env.BASE_URL}preloader/preloader.webp`;
+const PRELOADER_PNG_PATH = `${import.meta.env.BASE_URL}preloader/preloader.png`;
 
-// 入口全屏预加载遮罩控制器
+function loadImageWithFallback(primaryUrl, fallbackUrl) {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.decoding = 'async';
+    img.onload = () => resolve(img);
+    img.onerror = () => {
+      if (!fallbackUrl || img.src.endsWith(fallbackUrl)) {
+        reject(new Error(`预加载图集图片加载失败: ${primaryUrl}`));
+        return;
+      }
+      img.src = fallbackUrl;
+    };
+    img.src = primaryUrl;
+  });
+}
+
+// 入口全屏预加载遮罩控制器（取消 4s 强锁屏，关键路径就绪后仅保留 300ms 防闪烁）
 export class PreloaderOverlay {
   constructor() {
-    this.container = document.querySelector('#preloader');
+    this.container = typeof document !== 'undefined' ? document.querySelector('#preloader') : null;
     this.sprite = null;
     this.startTimestamp = 0;
 
@@ -27,27 +44,18 @@ export class PreloaderOverlay {
     }
   }
 
-  preload() {
-    return new Promise((resolve, reject) => {
-      const image = new Image();
-      image.onload = () => {
-        this.sprite = new SpriteSheetPlayer([image], [preloaderAtlas], {
-          fps: PRELOADER_FPS,
-          retina: false,
-          autoplay: true,
-          loop: true,
-        });
-        if (this.container) {
-          this.container.appendChild(this.sprite.canvasTarget);
-        }
-        this.startTimestamp = Date.now();
-        resolve();
-      };
-      image.onerror = () => {
-        reject(new Error(`预加载图集图片加载失败: ${PRELOADER_IMAGE_PATH}`));
-      };
-      image.src = PRELOADER_IMAGE_PATH;
+  async preload() {
+    const image = await loadImageWithFallback(PRELOADER_WEBP_PATH, PRELOADER_PNG_PATH);
+    this.sprite = new SpriteSheetPlayer([image], [preloaderAtlas], {
+      fps: PRELOADER_FPS,
+      retina: false,
+      autoplay: true,
+      loop: true,
     });
+    if (this.container) {
+      this.container.appendChild(this.sprite.canvasTarget);
+    }
+    this.startTimestamp = Date.now();
   }
 
   fade() {

@@ -3,19 +3,24 @@ import { NOTIFICATION_TYPE } from '../config/constants.js';
 import { audioAutoplayStatus, audioUnlockedPromise } from '../config/env.js';
 import { playlist, SFX_SOUNDS } from '../data/tracks.js';
 
+const MUSIC_DEFAULT_VOLUME = 0.3;
+const MUSIC_FADE_IN_MS = 2000;
+const MUSIC_START_DELAY_SEC = 0.4;
+
 class AudioContextProvider {
   static initSharedAudioContext() {
-    if (AudioContextProvider.sharedAudioContext) return;
+    if (AudioContextProvider.sharedAudioContext) return AudioContextProvider.sharedAudioContext;
+    if (typeof window === 'undefined') return null;
     const AudioCtx = window.AudioContext || window.webkitAudioContext;
     if (!AudioCtx) {
       throw new Error('Web Audio API not supported in this browser');
     }
     AudioContextProvider.sharedAudioContext = new AudioCtx();
-    AudioContextProvider.instanceCounter = 0;
+    return AudioContextProvider.sharedAudioContext;
   }
 
   static generateInstanceId() {
-    return `sound_${++AudioContextProvider.instanceCounter || 1}`;
+    return `sound_${++AudioContextProvider.instanceCounter}`;
   }
 
   static getSharedContext() {
@@ -23,11 +28,9 @@ class AudioContextProvider {
   }
 
   static disposeSharedContext() {
-    if (
-      AudioContextProvider.sharedAudioContext &&
-      AudioContextProvider.sharedAudioContext.state !== 'closed'
-    ) {
-      AudioContextProvider.sharedAudioContext.close();
+    const ctx = AudioContextProvider.sharedAudioContext;
+    if (ctx && ctx.state !== 'closed') {
+      ctx.close();
       AudioContextProvider.sharedAudioContext = null;
     }
   }
@@ -35,12 +38,46 @@ class AudioContextProvider {
 AudioContextProvider.sharedAudioContext = null;
 AudioContextProvider.instanceCounter = 0;
 
+function configureDelayNetwork(ctx, now) {
+  const delay1 = ctx.createDelay(1);
+  const delay2 = ctx.createDelay(1);
+  const delay3 = ctx.createDelay(1);
+  const delayGain1 = ctx.createGain();
+  const delayGain2 = ctx.createGain();
+  const delayGain3 = ctx.createGain();
+  const reverbMix = ctx.createGain();
+
+  delay1.delayTime.setValueAtTime(0.03, now);
+  delay2.delayTime.setValueAtTime(0.06, now);
+  delay3.delayTime.setValueAtTime(0.09, now);
+  delayGain1.gain.setValueAtTime(0, now);
+  delayGain2.gain.setValueAtTime(0, now);
+  delayGain3.gain.setValueAtTime(0, now);
+  reverbMix.gain.setValueAtTime(0, now);
+
+  delay1.connect(delayGain1);
+  delay2.connect(delayGain2);
+  delay3.connect(delayGain3);
+  delayGain1.connect(delay2);
+  delayGain1.connect(reverbMix);
+  delayGain2.connect(delay3);
+  delayGain2.connect(reverbMix);
+  delayGain3.connect(delay1);
+  delayGain3.connect(reverbMix);
+
+  return { delay1, delay2, delay3, delayGain1, delayGain2, delayGain3, reverbMix };
+}
+
 class NightClubFilter {
-  constructor(audioContext) {
-    this.audioContext = audioContext;
+  constructor() {
+    this.audioContext = null;
     this.filter = null;
     this.isEnabled = false;
     this.intensity = 0;
+  }
+
+  setContext(audioContext) {
+    this.audioContext = audioContext;
   }
 
   createMasterNightClubFilter(input) {
@@ -48,63 +85,40 @@ class NightClubFilter {
     const now = ctx.currentTime;
 
     const lowpass = ctx.createBiquadFilter();
-    const highpass = ctx.createBiquadFilter();
-    const compressor = ctx.createDynamicsCompressor();
-    const wetGain = ctx.createGain();
-    const dryGain = ctx.createGain();
-    const mixGain = ctx.createGain();
-    const delay1 = ctx.createDelay(1);
-    const delay2 = ctx.createDelay(1);
-    const delay3 = ctx.createDelay(1);
-    const delayGain1 = ctx.createGain();
-    const delayGain2 = ctx.createGain();
-    const delayGain3 = ctx.createGain();
-    const reverbMix = ctx.createGain();
-    const pumpGain = ctx.createGain();
-    const makeupGain = ctx.createGain();
-
     lowpass.type = 'lowpass';
     lowpass.frequency.setValueAtTime(20000, now);
     lowpass.Q.setValueAtTime(1.2, now);
 
+    const highpass = ctx.createBiquadFilter();
     highpass.type = 'highpass';
     highpass.frequency.setValueAtTime(20, now);
     highpass.Q.setValueAtTime(0.8, now);
 
+    const compressor = ctx.createDynamicsCompressor();
     compressor.threshold.setValueAtTime(-50, now);
     compressor.knee.setValueAtTime(40, now);
     compressor.ratio.setValueAtTime(1, now);
     compressor.attack.setValueAtTime(0.001, now);
     compressor.release.setValueAtTime(0.1, now);
 
-    delay1.delayTime.setValueAtTime(0.03, now);
-    delay2.delayTime.setValueAtTime(0.06, now);
-    delay3.delayTime.setValueAtTime(0.09, now);
-    delayGain1.gain.setValueAtTime(0, now);
-    delayGain2.gain.setValueAtTime(0, now);
-    delayGain3.gain.setValueAtTime(0, now);
-    reverbMix.gain.setValueAtTime(0, now);
+    const wetGain = ctx.createGain();
+    const dryGain = ctx.createGain();
+    const mixGain = ctx.createGain();
+    const pumpGain = ctx.createGain();
+    const makeupGain = ctx.createGain();
     wetGain.gain.setValueAtTime(0, now);
     dryGain.gain.setValueAtTime(1, now);
     mixGain.gain.setValueAtTime(1, now);
     pumpGain.gain.setValueAtTime(1, now);
     makeupGain.gain.setValueAtTime(1, now);
 
-    delay1.connect(delayGain1);
-    delay2.connect(delayGain2);
-    delay3.connect(delayGain3);
-    delayGain1.connect(delay2);
-    delayGain1.connect(reverbMix);
-    delayGain2.connect(delay3);
-    delayGain2.connect(reverbMix);
-    delayGain3.connect(delay1);
-    delayGain3.connect(reverbMix);
+    const delays = configureDelayNetwork(ctx, now);
 
     highpass.connect(lowpass);
     lowpass.connect(compressor);
-    compressor.connect(delay1);
+    compressor.connect(delays.delay1);
     compressor.connect(pumpGain);
-    reverbMix.connect(pumpGain);
+    delays.reverbMix.connect(pumpGain);
     pumpGain.connect(makeupGain);
     makeupGain.connect(wetGain);
     wetGain.connect(mixGain);
@@ -117,13 +131,7 @@ class NightClubFilter {
       lowpass,
       highpass,
       compressor,
-      delay1,
-      delay2,
-      delay3,
-      delayGain1,
-      delayGain2,
-      delayGain3,
-      reverbMix,
+      ...delays,
       pumpGain,
       makeupGain,
       wetGain,
@@ -146,7 +154,7 @@ class NightClubFilter {
   }
 
   animateIntensity(intensity, durationMs, onComplete = null) {
-    if (!this.filter) return;
+    if (!this.filter || !this.audioContext) return;
     const now = this.audioContext.currentTime;
     const sec = durationMs / 1000;
 
@@ -182,7 +190,7 @@ class NightClubFilter {
   }
 
   enable(inputNode, outputNode) {
-    if (this.isEnabled) return;
+    if (this.isEnabled || !this.audioContext) return;
     this.filter = this.createMasterNightClubFilter(inputNode);
     inputNode.disconnect();
     inputNode.connect(this.filter.dryPath);
@@ -206,72 +214,79 @@ class NightClubFilter {
   }
 }
 
-class AudioBufferLoader {
-  constructor(audioContext) {
-    this.audioContext = audioContext;
-    this.audioBuffers = new Map();
-    this.loadedSounds = new Set();
+class AudioAssetStore {
+  constructor() {
+    this.rawArrayBuffers = new Map();
+    this.decodedBuffers = new Map();
+    this.streamUrls = new Map();
+    this.mediaElements = new Map();
   }
 
-  async preload(key, url) {
-    if (this.audioBuffers.has(key)) {
-      return {
-        soundKey: key,
-        url,
-        duration: this.audioBuffers.get(key).duration,
-        cached: true,
-      };
-    }
+  registerStream(key, url) {
+    this.streamUrls.set(key, url);
+    return { soundKey: key, url, streaming: true };
+  }
 
+  isStream(key) {
+    return this.streamUrls.has(key);
+  }
+
+  async preloadRawSfx(key, url) {
+    if (this.decodedBuffers.has(key) || this.rawArrayBuffers.has(key)) {
+      return { soundKey: key, url, cached: true };
+    }
     const res = await fetch(url);
     if (!res.ok) {
       throw new Error(`Failed to fetch audio: ${res.status}`);
     }
-    const buf = await res.arrayBuffer();
-    const decoded = await this.audioContext.decodeAudioData(buf);
-    this.audioBuffers.set(key, decoded);
-    this.loadedSounds.add(key);
-
-    return {
-      soundKey: key,
-      url,
-      duration: decoded.duration,
-      sampleRate: decoded.sampleRate,
-      cached: false,
-    };
+    this.rawArrayBuffers.set(key, await res.arrayBuffer());
+    return { soundKey: key, url, cached: false };
   }
 
-  getBuffer(key) {
-    return this.audioBuffers.get(key);
+  async getDecodedBuffer(ctx, key) {
+    if (this.decodedBuffers.has(key)) {
+      return this.decodedBuffers.get(key);
+    }
+    const raw = this.rawArrayBuffers.get(key);
+    if (!raw) return null;
+    const copy = raw.slice(0);
+    const decoded = await ctx.decodeAudioData(copy);
+    this.decodedBuffers.set(key, decoded);
+    this.rawArrayBuffers.delete(key);
+    return decoded;
   }
 
-  isLoaded(key) {
-    return this.audioBuffers.has(key);
+  getOrCreateStreamNode(ctx, key) {
+    const existing = this.mediaElements.get(key);
+    if (existing) return existing;
+
+    const url = this.streamUrls.get(key);
+    const audio = new Audio();
+    audio.crossOrigin = 'anonymous';
+    audio.preload = 'none';
+    audio.src = url;
+    const mediaNode = ctx.createMediaElementSource(audio);
+    const entry = { audio, mediaNode };
+    this.mediaElements.set(key, entry);
+    return entry;
+  }
+
+  isRegistered(key) {
+    return (
+      this.streamUrls.has(key) ||
+      this.decodedBuffers.has(key) ||
+      this.rawArrayBuffers.has(key)
+    );
   }
 
   getDuration(key) {
-    const buf = this.audioBuffers.get(key);
-    return buf ? buf.duration : 0;
-  }
-
-  unload(key = null) {
-    if (key) {
-      this.audioBuffers.delete(key);
-      this.loadedSounds.delete(key);
-      return [key];
+    const buf = this.decodedBuffers.get(key);
+    if (buf) return buf.duration;
+    const media = this.mediaElements.get(key);
+    if (media && Number.isFinite(media.audio.duration)) {
+      return media.audio.duration;
     }
-    const all = Array.from(this.loadedSounds);
-    this.audioBuffers.clear();
-    this.loadedSounds.clear();
-    return all;
-  }
-
-  getLoadedSounds() {
-    return Array.from(this.loadedSounds);
-  }
-
-  get totalLoadedSounds() {
-    return this.audioBuffers.size;
+    return 0;
   }
 }
 
@@ -282,41 +297,15 @@ class SourceManager {
     this.nightclubEnabledSources = new Map();
   }
 
-  createSource(ctx, soundKey, sourceId, buffer, options = {}) {
-    const source = ctx.createBufferSource();
-    const gainNode = ctx.createGain();
-    source.buffer = buffer;
-    source.connect(gainNode);
-    if (options.loop) source.loop = true;
-
-    const vol = options.volume !== undefined ? options.volume : 1;
-    gainNode.gain.setValueAtTime(Math.max(0, Math.min(1, vol)), ctx.currentTime);
-
-    const scheduledStartTime = ctx.currentTime + (options.delay || 0);
-    const offset = options.offset || 0;
-    const record = {
-      source,
-      gainNode,
-      soundKey,
-      sourceId,
-      startTime: scheduledStartTime,
-      scheduledStartTime,
-      offset,
-      loopCount: 0,
-      options: { ...options },
-      isNightclubEnabled: this.nightclubEnabledSounds.has(soundKey),
-    };
-    this.activeSources.set(sourceId, record);
-    return record;
-  }
-
-  connectSource(record, nightclubBus, normalBus) {
+  registerRecord(record, nightclubBus, normalBus) {
+    this.activeSources.set(record.sourceId, record);
     if (record.isNightclubEnabled) {
       record.gainNode.connect(nightclubBus);
       this.nightclubEnabledSources.set(record.sourceId, true);
     } else {
       record.gainNode.connect(normalBus);
     }
+    return record;
   }
 
   removeSource(sourceId) {
@@ -330,40 +319,47 @@ class SourceManager {
     return record;
   }
 
+  stopRecord(rec) {
+    if (rec.delayTimer != null) {
+      clearTimeout(rec.delayTimer);
+      rec.delayTimer = null;
+    }
+    if (rec.isStream) {
+      try {
+        rec.audioElement.pause();
+        if (rec.onEndedHandler) {
+          rec.audioElement.removeEventListener('ended', rec.onEndedHandler);
+          rec.onEndedHandler = null;
+        }
+        rec.mediaNode.disconnect(rec.gainNode);
+      } catch (err) {
+        console.debug('[SourceManager] Stream source already stopped:', rec.sourceId, err);
+      }
+      return;
+    }
+    try {
+      rec.source.stop();
+    } catch (err) {
+      console.debug('[SourceManager] Buffer source already stopped:', rec.sourceId, err);
+    }
+  }
+
   stopSources(soundKey = null, sourceId = null) {
     const stopped = [];
     if (sourceId) {
       const rec = this.activeSources.get(sourceId);
       if (rec) {
-        try {
-          rec.source.stop();
-        } catch (err) {
-          console.debug('[SourceManager] Source already stopped:', sourceId, err);
-        }
+        this.stopRecord(rec);
         stopped.push(this.removeSource(sourceId));
       }
-    } else if (soundKey) {
-      for (const [id, rec] of this.activeSources.entries()) {
-        if (rec.soundKey === soundKey) {
-          try {
-            rec.source.stop();
-          } catch (err) {
-            console.debug('[SourceManager] Source already stopped:', id, err);
-          }
-          stopped.push(this.removeSource(id));
-        }
+      return stopped;
+    }
+
+    for (const [id, rec] of [...this.activeSources.entries()]) {
+      if (!soundKey || rec.soundKey === soundKey) {
+        this.stopRecord(rec);
+        stopped.push(this.removeSource(id));
       }
-    } else {
-      for (const [, rec] of this.activeSources.entries()) {
-        try {
-          rec.source.stop();
-        } catch (err) {
-          console.debug('[SourceManager] Source already stopped:', rec.sourceId, err);
-        }
-        stopped.push(rec);
-      }
-      this.activeSources.clear();
-      this.nightclubEnabledSources.clear();
     }
     return stopped;
   }
@@ -373,20 +369,8 @@ class SourceManager {
     return soundKey ? list.filter((rec) => rec.soundKey === soundKey) : list;
   }
 
-  isPlaying(soundKey = null, sourceId = null) {
-    if (sourceId) return this.activeSources.has(sourceId);
-    if (soundKey) {
-      return Array.from(this.activeSources.values()).some((rec) => rec.soundKey === soundKey);
-    }
-    return this.activeSources.size > 0;
-  }
-
   enableNightclubForSound(key) {
     this.nightclubEnabledSounds.add(key);
-  }
-
-  disableNightclubForSound(key) {
-    this.nightclubEnabledSounds.delete(key);
   }
 
   get totalActiveSources() {
@@ -403,97 +387,69 @@ class VolumeManager {
     if (sourceId) {
       const rec = this.sourceManager.activeSources.get(sourceId);
       if (rec) fn(rec, sourceId);
-    } else if (soundKey) {
-      for (const [id, rec] of this.sourceManager.activeSources.entries()) {
-        if (rec.soundKey === soundKey) fn(rec, id);
-      }
-    } else {
-      for (const [id, rec] of this.sourceManager.activeSources.entries()) {
-        fn(rec, id);
-      }
+      return;
+    }
+    for (const [id, rec] of this.sourceManager.activeSources.entries()) {
+      if (!soundKey || rec.soundKey === soundKey) fn(rec, id);
     }
   }
 
   setVolume(ctx, volume, soundKey = null, sourceId = null) {
     const clamped = Math.max(0, Math.min(1, volume));
-    let changedCount = 0;
     this.forEachMatching(soundKey, sourceId, (rec) => {
       rec.gainNode.gain.setValueAtTime(clamped, ctx.currentTime);
-      changedCount++;
     });
-    return { volume: clamped, changedCount };
   }
 
   fadeIn(ctx, durationMs = 1000, targetVolume = 1, soundKey = null, sourceId = null) {
     const clamped = Math.max(0, Math.min(1, targetVolume));
     const now = ctx.currentTime;
     const sec = durationMs / 1000;
-    let fadedCount = 0;
     this.forEachMatching(soundKey, sourceId, (rec) => {
       rec.gainNode.gain.setValueAtTime(0, now);
       rec.gainNode.gain.linearRampToValueAtTime(clamped, now + sec);
-      fadedCount++;
     });
-    return { fadedCount, targetVolume: clamped, duration: durationMs };
   }
 
   fadeOut(ctx, durationMs = 1000, stopAfter = true, soundKey = null, sourceId = null) {
     const now = ctx.currentTime;
     const sec = durationMs / 1000;
-    let fadedCount = 0;
-    const fadedSources = [];
+    const fadedIds = [];
     this.forEachMatching(soundKey, sourceId, (rec, id) => {
       rec.gainNode.gain.linearRampToValueAtTime(0, now + sec);
-      fadedCount++;
-      fadedSources.push({ sourceInfo: rec, id });
+      fadedIds.push(id);
     });
 
-    if (stopAfter) {
+    if (stopAfter && fadedIds.length > 0) {
       setTimeout(() => {
-        for (const { sourceInfo, id } of fadedSources) {
-          if (this.sourceManager.activeSources.has(id)) {
-            try {
-              sourceInfo.source.stop();
-            } catch (err) {
-              console.debug('[VolumeManager] Source already stopped during fadeOut:', id, err);
-            }
-            this.sourceManager.removeSource(id);
-          }
+        for (let i = 0; i < fadedIds.length; i++) {
+          this.sourceManager.stopSources(null, fadedIds[i]);
         }
       }, durationMs);
     }
-    return { fadedCount, fadedSources, duration: durationMs };
-  }
-
-  fadeTo(ctx, targetVolume, durationMs = 1000, soundKey = null, sourceId = null) {
-    const clamped = Math.max(0, Math.min(1, targetVolume));
-    const now = ctx.currentTime;
-    const sec = durationMs / 1000;
-    let fadedCount = 0;
-    this.forEachMatching(soundKey, sourceId, (rec) => {
-      rec.gainNode.gain.setValueAtTime(rec.gainNode.gain.value, now);
-      rec.gainNode.gain.linearRampToValueAtTime(clamped, now + sec);
-      fadedCount++;
-    });
-    return { fadedCount, targetVolume: clamped, duration: durationMs };
-  }
-
-  getVolume(sourceId) {
-    const rec = this.sourceManager.activeSources.get(sourceId);
-    return rec ? rec.gainNode.gain.value : 0;
   }
 }
 
 class SoundHandle extends EventEmitter {
-  constructor(sourceId, soundKey, source, gainNode, scheduledStartTime, offset, engine) {
+  constructor(record, engine) {
     super();
-    this.sourceId = sourceId;
-    this.soundKey = soundKey;
-    this.source = source;
-    this.gainNode = gainNode;
-    this.scheduledStartTime = scheduledStartTime;
-    this.offset = offset;
+    this.sourceId = record.sourceId;
+    this.soundKey = record.soundKey;
+    this.source = record.source || record.audioElement;
+    this.gainNode = record.gainNode;
+    this.scheduledStartTime = record.scheduledStartTime;
+    this.offset = record.offset;
+    this.isStream = Boolean(record.isStream);
     this.soundInstance = engine;
+  }
+
+  getPlaybackPosition() {
+    if (this.isStream && this.source) {
+      return this.source.currentTime || 0;
+    }
+    const ctx = this.soundInstance._audioContext;
+    if (!ctx) return this.offset || 0;
+    return Math.max(0, (this.offset || 0) + Math.max(0, ctx.currentTime - this.scheduledStartTime));
   }
 
   stop() {
@@ -505,24 +461,36 @@ class SoundHandle extends EventEmitter {
 export class SoundEngine extends EventEmitter {
   constructor() {
     super();
-    if (!AudioContextProvider.sharedAudioContext) {
-      AudioContextProvider.initSharedAudioContext();
-    }
-    this.audioContext = AudioContextProvider.sharedAudioContext;
-    this.loader = new AudioBufferLoader(this.audioContext);
+    this._audioContext = null;
+    this.masterGainNode = null;
+    this.nightclubGainNode = null;
+    this.normalGainNode = null;
+    this.store = new AudioAssetStore();
     this.sourceManager = new SourceManager();
     this.volumeManager = new VolumeManager(this.sourceManager);
-    this.nightClubFilter = new NightClubFilter(this.audioContext);
+    this.nightClubFilter = new NightClubFilter();
+    this.instanceId = AudioContextProvider.generateInstanceId();
+  }
 
-    this.masterGainNode = this.audioContext.createGain();
-    this.nightclubGainNode = this.audioContext.createGain();
-    this.normalGainNode = this.audioContext.createGain();
+  // 延迟按需初始化 AudioContext 与总线图，避免页面冷启动触发自动播放策略告警
+  ensureContext() {
+    if (this._audioContext) return this._audioContext;
+    const ctx = AudioContextProvider.initSharedAudioContext();
+    if (!ctx) return null;
 
+    this._audioContext = ctx;
+    this.nightClubFilter.setContext(ctx);
+    this.masterGainNode = ctx.createGain();
+    this.nightclubGainNode = ctx.createGain();
+    this.normalGainNode = ctx.createGain();
     this.nightclubGainNode.connect(this.masterGainNode);
     this.normalGainNode.connect(this.masterGainNode);
-    this.masterGainNode.connect(this.audioContext.destination);
+    this.masterGainNode.connect(ctx.destination);
+    return ctx;
+  }
 
-    this.instanceId = AudioContextProvider.generateInstanceId();
+  get audioContext() {
+    return this.ensureContext();
   }
 
   async play(soundKey, options = {}) {
@@ -530,40 +498,73 @@ export class SoundEngine extends EventEmitter {
       await audioUnlockedPromise;
       audioAutoplayStatus.requiresUserGesture = false;
     }
-    if (!this.loader.isLoaded(soundKey)) {
+    if (!this.store.isRegistered(soundKey)) {
       const error = new Error(`Sound '${soundKey}' not loaded. Call preload() first.`);
       this.emit('error', { error, soundKey });
       return null;
     }
-    if (this.audioContext.state === 'suspended') {
-      this.audioContext.resume().catch(() => {});
+
+    const ctx = this.ensureContext();
+    if (!ctx) return null;
+    if (ctx.state === 'suspended') {
+      ctx.resume().catch((err) => {
+        console.debug('[SoundEngine] AudioContext resume deferred:', err);
+      });
     }
     if (options.stopOthers) {
       this.stop(soundKey);
     }
 
+    if (this.store.isStream(soundKey)) {
+      return this._playStreamTrack(ctx, soundKey, options);
+    }
+    return this._playBufferSfx(ctx, soundKey, options);
+  }
+
+  _playStreamTrack(ctx, soundKey, options) {
     const sourceId = `${soundKey}_${Date.now()}_${Math.random()}`;
-    const buffer = this.loader.getBuffer(soundKey);
-    const rec = this.sourceManager.createSource(this.audioContext, soundKey, sourceId, buffer, options);
-    this.sourceManager.connectSource(rec, this.nightclubGainNode, this.normalGainNode);
+    const { audio, mediaNode } = this.store.getOrCreateStreamNode(ctx, soundKey);
+    const gainNode = ctx.createGain();
+    const vol = options.volume !== undefined ? options.volume : 1;
+    gainNode.gain.setValueAtTime(Math.max(0, Math.min(1, vol)), ctx.currentTime);
+    mediaNode.connect(gainNode);
 
-    const handle = new SoundHandle(
-      sourceId,
+    const record = {
+      isStream: true,
+      audioElement: audio,
+      mediaNode,
+      gainNode,
       soundKey,
-      rec.source,
-      rec.gainNode,
-      rec.scheduledStartTime,
-      rec.offset,
-      this
-    );
-    rec.sourceEmitter = handle;
+      sourceId,
+      startTime: ctx.currentTime,
+      scheduledStartTime: ctx.currentTime + (options.delay || 0),
+      offset: options.offset || 0,
+      loopCount: 0,
+      options: { ...options },
+      isNightclubEnabled: this.sourceManager.nightclubEnabledSounds.has(soundKey),
+      delayTimer: null,
+      onEndedHandler: null,
+    };
 
-    rec.source.onended = () => {
-      if (rec.source.loop && this.sourceManager.activeSources.has(sourceId)) {
-        rec.loopCount++;
-        const payload = { soundKey, sourceId, loopCount: rec.loopCount };
+    this.sourceManager.registerRecord(record, this.nightclubGainNode, this.normalGainNode);
+    const handle = new SoundHandle(record, this);
+    record.sourceEmitter = handle;
+
+    // 使用原生 ended 事件驱动循环与切歌，零 setInterval 轮询
+    audio.loop = false;
+    record.onEndedHandler = () => {
+      if (!this.sourceManager.activeSources.has(sourceId)) return;
+      if (options.loop) {
+        record.loopCount++;
+        const payload = { soundKey, sourceId, loopCount: record.loopCount };
         this.emit('loop', payload);
         handle.emit('loop', payload);
+        if (this.sourceManager.activeSources.has(sourceId)) {
+          audio.currentTime = 0;
+          audio.play().catch((err) => {
+            console.warn('[SoundEngine] Stream loop replay failed:', soundKey, err);
+          });
+        }
       } else {
         const payload = { soundKey, sourceId };
         this.emit('ended', payload);
@@ -571,39 +572,102 @@ export class SoundEngine extends EventEmitter {
         this.sourceManager.removeSource(sourceId);
       }
     };
+    audio.addEventListener('ended', record.onEndedHandler);
 
-    if (options.loop) {
-      rec.loopCheckInterval = setInterval(() => {
-        if (!this.sourceManager.activeSources.has(sourceId)) {
-          clearInterval(rec.loopCheckInterval);
-          return;
+    const startPlayback = () => {
+      if (!this.sourceManager.activeSources.has(sourceId)) return;
+      try {
+        if (options.offset > 0) {
+          audio.currentTime = options.offset;
+        } else {
+          audio.currentTime = 0;
         }
-        const elapsed = this.audioContext.currentTime - rec.scheduledStartTime;
-        const count = Math.floor(elapsed / buffer.duration);
-        if (count > rec.loopCount) {
-          rec.loopCount = count;
-          const payload = { soundKey, sourceId, loopCount: rec.loopCount };
-          this.emit('loop', payload);
-          handle.emit('loop', payload);
-        }
-      }, 100);
+      } catch (err) {
+        console.debug('[SoundEngine] Unable to seek stream before metadata loaded:', err);
+      }
+      audio.play().catch((err) => {
+        console.warn('[SoundEngine] Stream playback blocked or failed:', soundKey, err);
+      });
+    };
+
+    const delayMs = Math.max(0, (options.delay || 0) * 1000);
+    if (delayMs > 0) {
+      record.delayTimer = setTimeout(() => {
+        record.delayTimer = null;
+        startPlayback();
+      }, delayMs);
+    } else {
+      startPlayback();
     }
 
-    try {
-      const { offset = 0, duration } = options;
-      const startAt = rec.scheduledStartTime;
-      if (duration !== undefined) {
-        rec.source.start(startAt, offset, duration);
-      } else if (offset > 0) {
-        rec.source.start(startAt, offset);
-      } else {
-        rec.source.start(startAt);
-      }
+    const payload = {
+      soundKey,
+      sourceId,
+      volume: vol,
+      loop: Boolean(options.loop),
+      delay: options.delay || 0,
+      offset: options.offset || 0,
+      totalActiveSources: this.sourceManager.totalActiveSources,
+    };
+    this.emit('play', payload);
+    handle.emit('play', payload);
+    return handle;
+  }
 
+  async _playBufferSfx(ctx, soundKey, options) {
+    const buffer = await this.store.getDecodedBuffer(ctx, soundKey);
+    if (!buffer) return null;
+
+    const sourceId = `${soundKey}_${Date.now()}_${Math.random()}`;
+    const source = ctx.createBufferSource();
+    const gainNode = ctx.createGain();
+    source.buffer = buffer;
+    source.loop = Boolean(options.loop);
+    source.connect(gainNode);
+
+    const vol = options.volume !== undefined ? options.volume : 1;
+    gainNode.gain.setValueAtTime(Math.max(0, Math.min(1, vol)), ctx.currentTime);
+
+    const scheduledStartTime = ctx.currentTime + (options.delay || 0);
+    const offset = options.offset || 0;
+    const record = {
+      isStream: false,
+      source,
+      gainNode,
+      soundKey,
+      sourceId,
+      startTime: scheduledStartTime,
+      scheduledStartTime,
+      offset,
+      loopCount: 0,
+      options: { ...options },
+      isNightclubEnabled: this.sourceManager.nightclubEnabledSounds.has(soundKey),
+    };
+
+    this.sourceManager.registerRecord(record, this.nightclubGainNode, this.normalGainNode);
+    const handle = new SoundHandle(record, this);
+    record.sourceEmitter = handle;
+
+    source.onended = () => {
+      if (!this.sourceManager.activeSources.has(sourceId)) return;
+      const payload = { soundKey, sourceId };
+      this.emit('ended', payload);
+      handle.emit('ended', payload);
+      this.sourceManager.removeSource(sourceId);
+    };
+
+    try {
+      if (options.duration !== undefined) {
+        source.start(scheduledStartTime, offset, options.duration);
+      } else if (offset > 0) {
+        source.start(scheduledStartTime, offset);
+      } else {
+        source.start(scheduledStartTime);
+      }
       const payload = {
         soundKey,
         sourceId,
-        volume: options.volume || 1,
+        volume: vol,
         loop: Boolean(options.loop),
         delay: options.delay || 0,
         offset,
@@ -622,7 +686,6 @@ export class SoundEngine extends EventEmitter {
   stop(soundKey = null, sourceId = null) {
     const stopped = this.sourceManager.stopSources(soundKey, sourceId);
     for (const rec of stopped) {
-      if (rec.loopCheckInterval) clearInterval(rec.loopCheckInterval);
       const payload = { soundKey: rec.soundKey, sourceId: rec.sourceId };
       this.emit('stop', payload);
       if (rec.sourceEmitter) rec.sourceEmitter.emit('stop', payload);
@@ -637,6 +700,7 @@ export class SoundEngine extends EventEmitter {
   }
 
   setNightClub(intensity = 1, durationMs = 2000) {
+    if (!this._audioContext) return this;
     const clamped = Math.max(0, Math.min(1, intensity));
     const wasEnabled = this.nightClubFilter.isEnabled;
     const enable = clamped > 0;
@@ -671,10 +735,15 @@ export class SoundEngine extends EventEmitter {
     return this.nightClubFilter.intensity;
   }
 
-  async preload(key, localUrl, nightclub = false) {
+  async preload(key, localUrl, nightclub = false, options = {}) {
     try {
       this.emit('loadstart', { soundKey: key, URL: localUrl, nightclub });
-      const info = await this.loader.preload(key, localUrl);
+      // 长音乐默认走流式 <audio> + MediaElementAudioSourceNode，零 PCM 解码阻塞
+      const useStream = options.streaming ?? nightclub;
+      const info = useStream
+        ? this.store.registerStream(key, localUrl)
+        : await this.store.preloadRawSfx(key, localUrl);
+
       if (nightclub) {
         this.sourceManager.enableNightclubForSound(key);
       }
@@ -687,23 +756,27 @@ export class SoundEngine extends EventEmitter {
   }
 
   setVolume(vol, soundKey = null, sourceId = null) {
-    this.volumeManager.setVolume(this.audioContext, vol, soundKey, sourceId);
+    if (!this._audioContext) return this;
+    this.volumeManager.setVolume(this._audioContext, vol, soundKey, sourceId);
     return this;
   }
 
   setMasterVolume(vol) {
+    if (!this._audioContext) return this;
     const clamped = Math.max(0, Math.min(1, vol));
-    this.masterGainNode.gain.setValueAtTime(clamped, this.audioContext.currentTime);
+    this.masterGainNode.gain.setValueAtTime(clamped, this._audioContext.currentTime);
     return this;
   }
 
   fadeIn(durationMs = 1000, targetVolume = 1, soundKey = null, sourceId = null) {
-    this.volumeManager.fadeIn(this.audioContext, durationMs, targetVolume, soundKey, sourceId);
+    if (!this._audioContext) return this;
+    this.volumeManager.fadeIn(this._audioContext, durationMs, targetVolume, soundKey, sourceId);
     return this;
   }
 
   fadeOut(durationMs = 1000, stopAfter = true, soundKey = null, sourceId = null) {
-    this.volumeManager.fadeOut(this.audioContext, durationMs, stopAfter, soundKey, sourceId);
+    if (!this._audioContext) return this;
+    this.volumeManager.fadeOut(this._audioContext, durationMs, stopAfter, soundKey, sourceId);
     return this;
   }
 
@@ -712,7 +785,7 @@ export class SoundEngine extends EventEmitter {
   }
 
   getDuration(key) {
-    return this.loader.getDuration(key);
+    return this.store.getDuration(key);
   }
 }
 
@@ -724,6 +797,8 @@ class AudioManager {
       this.resolvePause = resolve;
     });
     this.pausedSounds = new Map();
+    this.pausedMainMusic = null;
+    this.mainMusic = null;
     this.wasNightClubActive = false;
     this.previousNightClubIntensity = 0;
     this.setNextTrackEvent = this.setNextTrack.bind(this);
@@ -732,81 +807,77 @@ class AudioManager {
 
   setupEventListeners() {
     eventBus.on(Events.NIGHTCLUB_TOGGLE, this.toggleNightClub.bind(this));
-
-    eventBus.on(Events.VISIBILITY, async (visible) => {
+    eventBus.on(Events.VISIBILITY, (visible) => {
       if (visible) {
-        await this.resumeAllSounds();
+        this.resumeAllSounds();
       } else {
-        await this.pauseAllSounds();
+        this.pauseAllSounds();
       }
     });
-
-    eventBus.on(Events.SOUND_TOGGLE, async (enabled) => {
-      if (enabled) {
-        if (!this.mainMusic) {
-          if (this.pausedMainMusic) {
-            const offset =
-              this.pausedMainMusic.playbackPosition % (this.pausedMainMusic.soundDuration || 1);
-            this.mainMusic = await this.sound.play(this.pausedMainMusic.soundKey, {
-              volume: this.pausedMainMusic.volume,
-              loop: true,
-              offset,
-            });
-            this.pausedMainMusic = null;
-          } else {
-            this.resumeAllSounds();
-          }
-        }
-        if (this.resolvePause != null) this.resolvePause();
-        this.resolvePause = null;
-        this.pausePromise = null;
-      } else {
-        this.pausePromise = new Promise((resolve) => {
-          this.resolvePause = resolve;
-        });
-        if (this.mainMusic) {
-          const now = this.sound.audioContext.currentTime;
-          const origOffset = this.mainMusic.offset || 0;
-          const played = Math.max(0, now - this.mainMusic.scheduledStartTime);
-          const duration = this.sound.getDuration(this.mainMusic.soundKey);
-          this.pausedMainMusic = {
-            soundKey: this.mainMusic.soundKey,
-            volume: this.mainMusic.gainNode.gain.value,
-            loop: true,
-            scheduledStartTime: this.mainMusic.scheduledStartTime,
-            playbackPosition: Math.max(0, origOffset + played),
-            soundDuration: duration,
-            originalOffset: origOffset,
-            wasPlaying: true,
-            isNightclubEnabled: true,
-          };
-          this.mainMusic.stop();
-          this.mainMusic = null;
-        }
-      }
+    eventBus.on(Events.SOUND_TOGGLE, (enabled) => {
+      this.handleSoundToggle(enabled);
     });
   }
 
+  async handleSoundToggle(enabled) {
+    if (enabled) {
+      if (!this.mainMusic) {
+        if (this.pausedMainMusic) {
+          const offset =
+            this.pausedMainMusic.soundDuration > 0
+              ? this.pausedMainMusic.playbackPosition % this.pausedMainMusic.soundDuration
+              : this.pausedMainMusic.playbackPosition;
+          this.mainMusic = await this.sound.play(this.pausedMainMusic.soundKey, {
+            volume: this.pausedMainMusic.volume,
+            loop: true,
+            offset,
+          });
+          if (this.mainMusic) {
+            this.mainMusic.on('loop', this.setNextTrackEvent);
+          }
+          this.pausedMainMusic = null;
+        } else {
+          await this.resumeAllSounds();
+        }
+      }
+      if (this.resolvePause != null) this.resolvePause();
+      this.resolvePause = null;
+      this.pausePromise = null;
+      return;
+    }
+
+    this.pausePromise = new Promise((resolve) => {
+      this.resolvePause = resolve;
+    });
+    if (this.mainMusic) {
+      this.pausedMainMusic = {
+        soundKey: this.mainMusic.soundKey,
+        volume: this.mainMusic.gainNode.gain.value || MUSIC_DEFAULT_VOLUME,
+        loop: true,
+        playbackPosition: this.mainMusic.getPlaybackPosition(),
+        soundDuration: this.sound.getDuration(this.mainMusic.soundKey),
+      };
+      this.mainMusic.off('loop', this.setNextTrackEvent);
+      this.mainMusic.stop();
+      this.mainMusic = null;
+    }
+  }
+
   async pauseAllSounds() {
-    this.pausedSounds.clear();
     const active = this.sound.getActiveSources();
-    const now = this.sound.audioContext.currentTime;
+    if (active.length === 0) return;
+
+    this.pausedSounds.clear();
     for (const rec of active) {
-      const origOffset = rec.offset || 0;
-      const played = Math.max(0, now - rec.scheduledStartTime);
+      const pos = rec.sourceEmitter ? rec.sourceEmitter.getPlaybackPosition() : 0;
       const duration = this.sound.getDuration(rec.soundKey);
       this.pausedSounds.set(rec.sourceId, {
         soundKey: rec.soundKey,
-        volume: rec.gainNode.gain.value,
-        loop: rec.source.loop,
-        startTime: rec.startTime,
-        scheduledStartTime: rec.scheduledStartTime,
+        volume: rec.gainNode.gain.value || MUSIC_DEFAULT_VOLUME,
+        loop: Boolean(rec.options.loop),
         originalOptions: rec.options,
-        playbackPosition: Math.max(0, origOffset + played),
+        playbackPosition: pos,
         soundDuration: duration,
-        originalOffset: origOffset,
-        wasPlaying: true,
-        isNightclubEnabled: rec.isNightclubEnabled,
       });
     }
     this.wasNightClubActive = this.sound.nightClubMode;
@@ -827,15 +898,19 @@ class AudioManager {
         const opts = { ...rec.originalOptions };
         delete opts.delay;
         if (rec.loop) {
-          const offset = rec.playbackPosition % (rec.soundDuration || 1);
+          const offset =
+            rec.soundDuration > 0 ? rec.playbackPosition % rec.soundDuration : rec.playbackPosition;
           this.mainMusic = await this.sound.play(rec.soundKey, {
             ...opts,
             volume: rec.volume,
             loop: true,
             offset,
           });
-        } else if (rec.playbackPosition < rec.soundDuration) {
-          this.sound.play(rec.soundKey, {
+          if (this.mainMusic) {
+            this.mainMusic.on('loop', this.setNextTrackEvent);
+          }
+        } else if (rec.soundDuration === 0 || rec.playbackPosition < rec.soundDuration) {
+          await this.sound.play(rec.soundKey, {
             ...opts,
             volume: rec.volume,
             loop: false,
@@ -856,10 +931,10 @@ class AudioManager {
     const handle = await this.sound.play(track.name, {
       loop: true,
       volume: 0,
-      delay: 0.4,
+      delay: MUSIC_START_DELAY_SEC,
     });
     if (!handle) return;
-    this.sound.fadeIn(2000, 0.3, null, handle.sourceId);
+    this.sound.fadeIn(MUSIC_FADE_IN_MS, MUSIC_DEFAULT_VOLUME, null, handle.sourceId);
     eventBus.emit(Events.SOUND_TOGGLE, true);
     handle.on('loop', this.setNextTrackEvent);
     eventBus.emit(Events.NOTIFICATION, {
@@ -870,30 +945,32 @@ class AudioManager {
   }
 
   async setNextTrack(event, force = false, customTrack = null) {
-    if (force === true || (this.mainMusic && event?.sourceId === this.mainMusic.sourceId)) {
-      if (this.pausePromise != null) {
-        await this.pausePromise;
-      }
-      if (this.mainMusic) {
-        this.mainMusic.off('loop', this.setNextTrackEvent);
-        this.mainMusic.stop();
-      }
-      const next = customTrack == null ? playlist.nextTrack() : customTrack;
-      await this.sound.preload(next.name, next.url, true);
-      this.mainMusic = await this.sound.play(next.name, {
-        loop: true,
-        volume: 0,
-        delay: 0.4,
-      });
-      if (this.mainMusic) {
-        this.sound.fadeIn(2000, 0.3, null, this.mainMusic.sourceId);
-        this.mainMusic.on('loop', this.setNextTrackEvent);
-      }
-      eventBus.emit(Events.NOTIFICATION, {
-        type: NOTIFICATION_TYPE.MUSIC,
-        text: next.text,
-      });
+    if (force !== true && !(this.mainMusic && event?.sourceId === this.mainMusic.sourceId)) {
+      return;
     }
+    if (this.pausePromise != null) {
+      await this.pausePromise;
+    }
+    if (this.mainMusic) {
+      this.mainMusic.off('loop', this.setNextTrackEvent);
+      this.mainMusic.stop();
+      this.mainMusic = null;
+    }
+    const next = customTrack == null ? playlist.nextTrack() : customTrack;
+    await this.sound.preload(next.name, next.url, true, { streaming: true });
+    this.mainMusic = await this.sound.play(next.name, {
+      loop: true,
+      volume: 0,
+      delay: MUSIC_START_DELAY_SEC,
+    });
+    if (this.mainMusic) {
+      this.sound.fadeIn(MUSIC_FADE_IN_MS, MUSIC_DEFAULT_VOLUME, null, this.mainMusic.sourceId);
+      this.mainMusic.on('loop', this.setNextTrackEvent);
+    }
+    eventBus.emit(Events.NOTIFICATION, {
+      type: NOTIFICATION_TYPE.MUSIC,
+      text: next.text,
+    });
   }
 
   setNightClub(intensity = 1, durationMs = 2000) {
@@ -908,26 +985,35 @@ class AudioManager {
 
   async preload() {
     const track = playlist.currentTrack;
+    // BGM 走流式注册不占用首屏网络与 PCM 解码时间；仅预拉取合计约 10KB 的 5 个短 SFX
     await Promise.all([
-      this.sound.preload(track.name, track.url, true),
-      this.sound.preload('notification', SFX_SOUNDS.notification, false),
-      this.sound.preload('hi', SFX_SOUNDS.hi, false),
-      this.sound.preload('jump', SFX_SOUNDS.jump, false),
-      this.sound.preload('hover', SFX_SOUNDS.hover, false),
-      this.sound.preload('text', SFX_SOUNDS.text, false),
+      this.sound.preload(track.name, track.url, true, { streaming: true }),
+      this.sound.preload('notification', SFX_SOUNDS.notification, false, { streaming: false }),
+      this.sound.preload('hi', SFX_SOUNDS.hi, false, { streaming: false }),
+      this.sound.preload('jump', SFX_SOUNDS.jump, false, { streaming: false }),
+      this.sound.preload('hover', SFX_SOUNDS.hover, false, { streaming: false }),
+      this.sound.preload('text', SFX_SOUNDS.text, false, { streaming: false }),
     ]);
 
     eventBus.on(Events.WAVING, () => {
-      this.sound.play('hi', { loop: false, volume: 0.15 }).catch(() => {});
+      this.sound.play('hi', { loop: false, volume: 0.15 }).catch((err) => {
+        console.debug('[AudioManager] SFX hi skipped:', err);
+      });
     });
     eventBus.on(Events.JUMP, () => {
-      this.sound.play('jump', { loop: false, volume: 0.15 }).catch(() => {});
+      this.sound.play('jump', { loop: false, volume: 0.15 }).catch((err) => {
+        console.debug('[AudioManager] SFX jump skipped:', err);
+      });
     });
     eventBus.on(Events.HOVER, () => {
-      this.sound.play('hover', { loop: false, volume: 1.4 }).catch(() => {});
+      this.sound.play('hover', { loop: false, volume: 1.4 }).catch((err) => {
+        console.debug('[AudioManager] SFX hover skipped:', err);
+      });
     });
     eventBus.on(Events.TEXT, () => {
-      this.sound.play('text', { loop: false, volume: 0.8 }).catch(() => {});
+      this.sound.play('text', { loop: false, volume: 0.8 }).catch((err) => {
+        console.debug('[AudioManager] SFX text skipped:', err);
+      });
     });
   }
 }

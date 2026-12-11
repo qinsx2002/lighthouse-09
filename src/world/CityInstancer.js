@@ -2,6 +2,7 @@ import {
   BoxGeometry,
   BoxHelper,
   DoubleSide,
+  FrontSide,
   Matrix4,
   Mesh,
   MeshBasicMaterial,
@@ -232,34 +233,40 @@ export class CityInstancer {
       renderer.initTexture(meshChild.material.map);
     }
 
+    const isScreenMesh = meshChild.name.includes('screen');
+    // 仅对屏幕平面或源 GLB 显式声明双面的网格启用 DoubleSide，闭合建筑恢复硬件背面剔除
+    const resolvedSide =
+      isScreenMesh || meshChild.material?.side === DoubleSide ? DoubleSide : FrontSide;
+
     const lightingMaterial = new InstancedNodeMaterial({
       plugins,
       map: meshChild.material?.map || null,
       name: meshChild.name,
       rotate: meshChild.name.includes('rotate'),
     });
-    lightingMaterial.side = DoubleSide;
+    lightingMaterial.side = resolvedSide;
     lightingMaterial.transparent = Boolean(options.transparencySorting);
 
     let occlusionMaterial;
-    if (meshChild.name.includes('screen')) {
+    if (isScreenMesh) {
       occlusionMaterial = new InstancedNodeMaterial({
         plugins,
         map: meshChild.material?.map || null,
         name: `${meshChild.name}_occlusion`,
         rotate: meshChild.name.includes('rotate'),
       });
+      occlusionMaterial.side = DoubleSide;
+      occlusionMaterial.transparent = Boolean(options.transparencySorting);
     } else {
       occlusionMaterial = occlusionBlackMaterial;
     }
-    occlusionMaterial.transparent = Boolean(options.transparencySorting);
-    occlusionMaterial.side = DoubleSide;
 
     const geometry = new CustomInstancedGeometry(meshChild.geometry, {
       plugins: options.plugins,
       max: IS_EDITOR_MODE ? 300 : options.count,
       rotation: true,
       scale: true,
+      isStatic: !IS_EDITOR_MODE,
       copyBuffer: options.copyBuffer,
       boundingSphere: options.boundingSphere,
       transparencySorting: options.transparencySorting,
@@ -274,8 +281,6 @@ export class CityInstancer {
     });
 
     mainScene.add(wrapper);
-    wrapper.castShadow = true;
-    wrapper.receiveShadow = true;
     wrapper.matrixAutoUpdate = false;
     wrapper.matrixWorldAutoUpdate = false;
 

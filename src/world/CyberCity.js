@@ -9,6 +9,7 @@ import {
 } from 'three/webgpu';
 import cityLayout from '../data/cityLayout.json';
 import { CDN_BASE_URL } from '../config/constants.js';
+import { eventBus, Events } from '../config/events.js';
 import { AppState } from '../config/states.js';
 import {
   IS_DEBUG,
@@ -31,6 +32,9 @@ export class CyberCity extends Group {
     super();
     this.lastScene = null;
     this.isLobbyScene = true;
+    this._decorativeVideoEl = null;
+    this._decorativeVideoStarted = false;
+    this._decorativeActive = false;
 
     if (IS_DEBUG) {
       getDebugGui().then((gui) => {
@@ -41,51 +45,91 @@ export class CyberCity extends Group {
       });
     }
 
-    if (runtimeFlags.lowPowerMode === false && typeof document !== 'undefined') {
-      const video = document.createElement('video');
-      video.crossOrigin = 'anonymous';
-      video.loop = true;
-      video.muted = true;
-      video.playsInline = true;
-      video.setAttribute('playsinline', '');
-      let attached = false;
-
-      if (IS_MOBILE && IS_IOS) {
-        document.body.appendChild(video);
-        video.style.width = '5px';
-        video.style.height = '5px';
+    this._onVisibility = (visible) => {
+      if (!this._decorativeVideoEl) return;
+      if (!visible) {
+        this._decorativeVideoEl.pause();
+      } else if (this._decorativeActive) {
+        this._decorativeVideoEl.play().catch((err) => {
+          console.debug('[CyberCity] Decorative video resume deferred:', err);
+        });
       }
+    };
+    eventBus.on(Events.VISIBILITY, this._onVisibility);
+  }
 
-      video.addEventListener('canplay', () => {
-        if (attached) return;
-        const tex = new VideoTexture(video);
-        tex.colorSpace = SRGBColorSpace;
-        this.decorativeVideo = new Mesh(
-          new PlaneGeometry(1, 1),
-          new MeshBasicMaterial({ map: tex, side: DoubleSide })
-        );
-        this.decorativeVideo.scale.set(
-          BILLBOARD_HEIGHT * BILLBOARD_ASPECT,
-          BILLBOARD_HEIGHT,
-          BILLBOARD_HEIGHT
-        );
-        this.decorativeVideo.position.set(-550, this.decorativeVideo.scale.y * 0.5, -350);
-        this.decorativeVideo.rotation.set(0, Math.PI * 0.5, 0);
-        this.add(this.decorativeVideo);
-        video.play().catch(() => {});
-        attached = true;
-      });
+  _ensureDecorativeVideo() {
+    if (
+      this._decorativeVideoStarted ||
+      runtimeFlags.lowPowerMode !== false ||
+      typeof document === 'undefined'
+    ) {
+      return;
+    }
+    this._decorativeVideoStarted = true;
 
-      video.addEventListener('error', () => {
-        // Gracefully ignore if decorative skyline video is unreachable offline
-      });
+    const video = document.createElement('video');
+    video.crossOrigin = 'anonymous';
+    video.loop = true;
+    video.muted = true;
+    video.playsInline = true;
+    video.setAttribute('playsinline', '');
+    let attached = false;
 
-      let src = useCdn ? `${CDN_BASE_URL}derivative.mp4` : '/videos/derivative.mp4';
-      if (useCdn && SUPPORTS_WEBM) {
-        src = src.replace('.mp4', '.webm');
+    if (IS_MOBILE && IS_IOS) {
+      document.body.appendChild(video);
+      video.style.width = '5px';
+      video.style.height = '5px';
+    }
+
+    video.addEventListener('canplay', () => {
+      if (attached) return;
+      const tex = new VideoTexture(video);
+      tex.colorSpace = SRGBColorSpace;
+      this.decorativeVideo = new Mesh(
+        new PlaneGeometry(1, 1),
+        new MeshBasicMaterial({ map: tex, side: DoubleSide })
+      );
+      this.decorativeVideo.scale.set(
+        BILLBOARD_HEIGHT * BILLBOARD_ASPECT,
+        BILLBOARD_HEIGHT,
+        BILLBOARD_HEIGHT
+      );
+      this.decorativeVideo.position.set(-550, this.decorativeVideo.scale.y * 0.5, -350);
+      this.decorativeVideo.rotation.set(0, Math.PI * 0.5, 0);
+      this.add(this.decorativeVideo);
+      if (this._decorativeActive) {
+        video.play().catch((err) => {
+          console.debug('[CyberCity] Decorative video autoplay deferred:', err);
+        });
       }
-      video.src = src;
-      video.load();
+      attached = true;
+    });
+
+    video.addEventListener('error', () => {
+      console.debug('[CyberCity] Decorative skyline video unavailable');
+    });
+
+    let src = useCdn ? `${CDN_BASE_URL}derivative.mp4` : '/videos/derivative.mp4';
+    if (useCdn && SUPPORTS_WEBM) {
+      src = src.replace('.mp4', '.webm');
+    }
+    video.src = src;
+    video.load();
+    this._decorativeVideoEl = video;
+  }
+
+  _setDecorativeVideoPlayback(active) {
+    this._decorativeActive = active;
+    if (active) {
+      this._ensureDecorativeVideo();
+      if (this._decorativeVideoEl && this._decorativeVideoEl.paused) {
+        this._decorativeVideoEl.play().catch((err) => {
+          console.debug('[CyberCity] Decorative video play deferred:', err);
+        });
+      }
+    } else if (this._decorativeVideoEl && !this._decorativeVideoEl.paused) {
+      this._decorativeVideoEl.pause();
     }
   }
 
@@ -97,12 +141,20 @@ export class CyberCity extends Group {
   async setState(nextState) {
     switch (nextState) {
       case AppState.VOID:
+        this.initScene({ hasNotId: 'about' });
+        this._setDecorativeVideoPlayback(false);
+        break;
       case AppState.IDLE:
+        this.initScene({ hasNotId: 'about' });
+        this._setDecorativeVideoPlayback(true);
+        break;
       case AppState.WORKS:
         this.initScene({ hasNotId: 'about' });
+        this._setDecorativeVideoPlayback(false);
         break;
       case AppState.ABOUT:
         this.initScene({ hasInId: 'about' });
+        this._setDecorativeVideoPlayback(false);
         break;
     }
   }
@@ -178,7 +230,9 @@ export class CyberCity extends Group {
   copyClipboard() {
     const payload = { kit: this.instancer.export() };
     if (navigator.clipboard) {
-      navigator.clipboard.writeText(JSON.stringify(payload, null, 2)).catch(() => {});
+      navigator.clipboard.writeText(JSON.stringify(payload, null, 2)).catch((err) => {
+        console.warn('[CyberCity] Clipboard write failed:', err);
+      });
     }
   }
 }

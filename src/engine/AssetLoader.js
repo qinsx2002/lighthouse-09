@@ -10,6 +10,7 @@ class AssetLoader {
     this.loader = new GLTFLoader();
     this.lockedURL = {};
     this.loaded = {};
+    this._rawBufferPromises = new Map();
 
     this.loader.register((parser) => {
       const plugin = new VRMLoaderPlugin(parser, {
@@ -54,18 +55,32 @@ class AssetLoader {
     );
   }
 
-  async loadVRMRaw(url) {
-    if (this.loaded[url] != null) {
-      return this.loaded[url];
+  async fetchRawBuffer(baseUrl) {
+    if (!this._rawBufferPromises.has(baseUrl)) {
+      const task = fetch(baseUrl).then((response) => {
+        if (!response.ok) {
+          throw new Error(`Failed to load gltf at ${baseUrl} (${response.status})`);
+        }
+        return response.arrayBuffer();
+      });
+      this._rawBufferPromises.set(baseUrl, task);
+      task.catch(() => {
+        this._rawBufferPromises.delete(baseUrl);
+      });
     }
-    const response = await fetch(url);
-    if (!response.ok) {
-      throw new Error(`Failed to load gltf at ${url}`);
+    return this._rawBufferPromises.get(baseUrl);
+  }
+
+  async loadVRMRaw(baseUrl, cacheKey = baseUrl) {
+    if (this.loaded[cacheKey] != null) {
+      return this.loaded[cacheKey];
     }
-    const rawBuffer = await response.arrayBuffer();
-    const gltf = await this.loader.parseAsync(rawBuffer, '');
-    gltf.rawBuffer = rawBuffer;
-    this.loaded[url] = gltf;
+    const sharedBuffer = await this.fetchRawBuffer(baseUrl);
+    // 复制一份可转移/解析缓冲，确保原始缓存不被 Worker Transferable detach
+    const parseCopy = sharedBuffer.slice(0);
+    const gltf = await this.loader.parseAsync(parseCopy, '');
+    gltf.rawBuffer = parseCopy;
+    this.loaded[cacheKey] = gltf;
     return gltf;
   }
 

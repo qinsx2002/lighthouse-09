@@ -33,11 +33,21 @@ class Player extends Group {
     this.isDoubleJumping = false;
     this.isDoneDoubleJumping = false;
     this.isFalling = false;
-    this.ghostPositionStore = [];
-    this.ghostDelay = 0.25;
+    this.ghostNumbers = 15;
+    this.ghostLifetime = 2.5;
+    this.ghostDelay = this.ghostLifetime / this.ghostNumbers;
     this.ghostTimer = 0;
     this.staticTimer = 0;
     this.tempVec2 = new Vector2();
+    // 预分配 15 槽固定环形缓冲，彻底消除残影记录阶段的 Vector3.clone() 与 shift() 堆分配
+    this._ghostRing = Array.from({ length: this.ghostNumbers }, () => ({
+      position: new Vector3(),
+      rotationY: 0,
+      animation: 'IDLE',
+      timestamp: 0,
+    }));
+    this._ghostRingHead = 0;
+    this._ghostRingCount = 0;
 
     this.enabled = true;
     this.animations = {
@@ -80,10 +90,6 @@ class Player extends Group {
     this.lookAtCameraAfterAFewSecondsDone = false;
     this.isEmote = false;
     this.currentEmote = null;
-
-    this.ghostNumbers = 15;
-    this.ghostLifetime = 2.5;
-    this.ghostDelay = this.ghostLifetime / this.ghostNumbers;
     this.startOpacity = 1;
 
     mainScene.add(avatarManager);
@@ -198,14 +204,36 @@ class Player extends Group {
   }
 
   async preload() {
-    await this.init();
+    if (!this._initPromise) {
+      this._initPromise = this.init();
+    }
+    return this._initPromise;
   }
 
   async init() {
     if (this._init) return;
     this._init = true;
 
-    this.avatar = await avatarFactory.get();
+    const ghostOpts = {
+      loadingCallback: (gltf) => {
+        gltf.scene.traverse((obj) => {
+          if (obj.material) {
+            obj.material.name += '_screen';
+          }
+        });
+      },
+      plugins: [hologramScreenPlugin],
+      materialName: 'datscreen-trail',
+      gpu: true,
+    };
+
+    // 主角与残影原型并发准备；残影网格就绪后其余 14 份同步复用创建，告别 15 轮串行 await
+    const [playerAvatar, firstGhost] = await Promise.all([
+      avatarFactory.get(),
+      avatarManager.init('/vrm/owo3.vrm', ghostOpts),
+    ]);
+
+    this.avatar = playerAvatar;
     this.avatar.color = [DEFAULT_AVATAR_COLOR.r, DEFAULT_AVATAR_COLOR.g, DEFAULT_AVATAR_COLOR.b];
     this.avatar.scale.set(1.65, 1.65, 1.65);
     this.avatar.animate(this.animations.waving);
@@ -231,33 +259,23 @@ class Player extends Group {
     this.avatar.position.copy(HOME_POSITION);
 
     // 15 holographic ghost trails
-    this.ghosts = [];
-    for (let i = 0; i < this.ghostNumbers; i++) {
-      const ghost = await avatarManager.init('/vrm/owo3.vrm', {
-        loadingCallback: (gltf) => {
-          gltf.scene.traverse((obj) => {
-            if (obj.material) {
-              obj.material.name += '_screen';
-            }
-          });
-        },
-        plugins: [hologramScreenPlugin],
-        materialName: 'datscreen-trail',
-        gpu: true,
-      });
+    firstGhost.scale = this.avatar.scale;
+    firstGhost.visible = false;
+    this.ghosts = [firstGhost];
+    for (let i = 1; i < this.ghostNumbers; i++) {
+      const ghost = avatarManager.createWrapper(firstGhost.mesh, ghostOpts);
       ghost.scale = this.avatar.scale;
       ghost.visible = false;
       this.ghosts.push(ghost);
     }
 
     // Two giant background monolith avatar silhouettes on the skyline
-    const giantA = await avatarFactory.get();
+    const [giantA, giantB] = await Promise.all([avatarFactory.get(), avatarFactory.get()]);
     giantA.rotationY = Math.PI;
     giantA.position = { x: 250, y: 0, z: 260 };
     giantA.scale = { x: 200, y: 200, z: 200 };
     giantA.color = [0, 0, 0];
 
-    const giantB = await avatarFactory.get();
     giantB.rotationY = -Math.PI * 0.5;
     giantB.position = { x: 336.23543191451915, y: 0, z: -160.3989780550935 };
     giantB.scale = { x: 200, y: 200, z: 200 };
@@ -280,8 +298,9 @@ class Player extends Group {
 
     this.controls.preUpdate(dt, elapsed);
 
-    // Periodic eye blink on default face (index 0 <-> 1)
-    if (this.avatar.emissiveAndFaceIndex[3] === 0 || this.avatar.emissiveAndFaceIndex[3] === 1) {
+    // Periodic eye blink on default face (index 0 <-> 1) — 原地改写第 4 位避免每帧新建数组
+    const faceArr = this.avatar.emissiveAndFaceIndex;
+    if (faceArr[3] === 0 || faceArr[3] === 1) {
       const phase = (elapsed * 0.25) % 1;
       let faceIdx = 0;
       if (
@@ -290,12 +309,9 @@ class Player extends Group {
       ) {
         faceIdx = 1;
       }
-      this.avatar.emissiveAndFaceIndex = [
-        this.avatar.emissiveAndFaceIndex[0],
-        this.avatar.emissiveAndFaceIndex[1],
-        this.avatar.emissiveAndFaceIndex[2],
-        faceIdx,
-      ];
+      if (faceArr[3] !== faceIdx) {
+        faceArr[3] = faceIdx;
+      }
     }
 
     const speed = this.controls.actualVelocity.length();
@@ -414,30 +430,32 @@ class Player extends Group {
     this.isPlayerMoving =
       (speedXZ > 0.15 && this.controls.isMoving) || appState.current === AppState.ABOUT;
 
+    const nowSec = performance.now() * 0.001;
     if (this.isPlayerMoving && this.capsule && this.avatar) {
       this.ghostTimer += dt;
       if (this.ghostTimer >= this.ghostDelay) {
         this.ghostTimer = 0;
-        this.ghostPositionStore.push({
-          position: this.avatar.position.clone(),
-          rotation: this.capsule.rotation.clone(),
-          animation: this.avatar.currentActionName || this.animations.idle,
-          timestamp: performance.now() / 1000,
-        });
-        if (this.ghostPositionStore.length > this.ghostNumbers) {
-          this.ghostPositionStore.shift();
+        const slot = this._ghostRing[this._ghostRingHead];
+        slot.position.copy(this.avatar.position);
+        slot.rotationY = this.capsule.rotation.y;
+        slot.animation = this.avatar.currentActionName || this.animations.idle;
+        slot.timestamp = nowSec;
+        this._ghostRingHead = (this._ghostRingHead + 1) % this.ghostNumbers;
+        if (this._ghostRingCount < this.ghostNumbers) {
+          this._ghostRingCount++;
         }
       }
     }
 
     if (this.ghosts && this.ghosts.length === this.ghostNumbers) {
-      const nowSec = performance.now() / 1000;
       for (let i = 0; i < this.ghostNumbers; i++) {
         const ghost = this.ghosts[i];
-        if (this.ghostPositionStore.length > i + 1) {
-          const snapshot = this.ghostPositionStore[this.ghostPositionStore.length - 2 - i];
+        if (this._ghostRingCount > i + 1) {
+          const ringIdx =
+            (this._ghostRingHead - 2 - i + this.ghostNumbers * 2) % this.ghostNumbers;
+          const snapshot = this._ghostRing[ringIdx];
           ghost.position = snapshot.position;
-          ghost.rotationY = snapshot.rotation.y + Math.PI;
+          ghost.rotationY = snapshot.rotationY + Math.PI;
           ghost.visible = true;
           if (ghost.animate && snapshot.animation) {
             ghost.animate(snapshot.animation, null, true);
@@ -456,8 +474,9 @@ class Player extends Group {
       this.staticTimer = 0;
     } else {
       this.staticTimer += dt;
-      if (this.staticTimer > 2) {
-        this.ghostPositionStore = [];
+      if (this.staticTimer > 2 && this._ghostRingCount > 0) {
+        this._ghostRingHead = 0;
+        this._ghostRingCount = 0;
         for (let i = 0; i < this.ghostNumbers; i++) {
           if (this.ghosts[i]) this.ghosts[i].visible = false;
         }

@@ -175,6 +175,7 @@ class PostProcessingPipeline {
   constructor() {
     this.oldClearColor = new Color();
     this.postProcessing = null;
+    this.bloomPass = null;
     this._initialized = false;
     this.built = false;
     this.tween = null;
@@ -195,8 +196,9 @@ class PostProcessingPipeline {
     const colorTex = scenePass.getTextureNode();
     const emissiveTex = scenePass.getTextureNode('emissive');
     const bloomPass = bloom(emissiveTex, 2.5, 0.5);
-    bloomPass.strength.value = 0.34;
-    bloomPass.radius.value = 0.27 * PIXEL_RATIO;
+    bloomPass.strength.value = runtimeFlags.lowPowerMode ? 0.25 : 0.34;
+    bloomPass.radius.value = 0.27 * PIXEL_RATIO * (IS_MOBILE ? 0.85 : 1);
+    this.bloomPass = bloomPass;
 
     this.postProcessing.outputNode = compositePostNode(
       colorTex,
@@ -217,6 +219,12 @@ class PostProcessingPipeline {
     }
 
     this._initialized = true;
+  }
+
+  setPixelRatioScale(scale) {
+    if (this.bloomPass) {
+      this.bloomPass.radius.value = 0.27 * PIXEL_RATIO * Math.max(0.5, scale);
+    }
   }
 
   setState(state) {

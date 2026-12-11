@@ -1,8 +1,10 @@
-import { DataTexture, HalfFloatType, RGBAFormat } from 'three/webgpu';
+import { DataTexture, HalfFloatType, NearestFilter, RGBAFormat } from 'three/webgpu';
 import { IS_MOBILE } from '../config/env.js';
-import { TARGET_FPS } from '../config/constants.js';
 import { vrmAnimationStore } from './VRMAnimationStore.js';
 import { WorkerPool } from './WorkerPool.js';
+
+const RUNTIME_BAKE_FPS = 30;
+const WORKER_IDLE_TERMINATE_MS = 3000;
 
 function createBakerWorker() {
   return new Worker(new URL('./baker.worker.js', import.meta.url), {
@@ -16,18 +18,21 @@ class WebWorkerBaker {
   }
 
   async prepare(url, gltf) {
+    await vrmAnimationStore.ensureLoaded();
+
     if (this.wPool == null) {
-      this.wPool = new WorkerPool(createBakerWorker, IS_MOBILE ? 4 : 8, false, {
+      this.wPool = new WorkerPool(createBakerWorker, IS_MOBILE ? 2 : 4, false, {
         animation: vrmAnimationStore.animations,
-        fps: TARGET_FPS,
+        fps: RUNTIME_BAKE_FPS,
+        idleTerminateMs: WORKER_IDLE_TERMINATE_MS,
       });
     }
 
     return new Promise((resolve, reject) => {
+      // 仅在 init 阶段向 Worker 发送全量动画，避免每次任务重复结构化克隆 1.7MB JSON
       const msg = {
         url,
         rawBuffer: gltf.rawBuffer,
-        animation: vrmAnimationStore.animations,
       };
       const transferables = gltf.rawBuffer ? [gltf.rawBuffer] : [];
 
@@ -49,6 +54,9 @@ class WebWorkerBaker {
             RGBAFormat,
             HalfFloatType
           );
+          data.texture.minFilter = NearestFilter;
+          data.texture.magFilter = NearestFilter;
+          data.texture.generateMipmaps = false;
           data.texture.needsUpdate = true;
           resolve(data);
         },

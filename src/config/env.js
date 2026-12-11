@@ -147,39 +147,19 @@ if (IS_BROWSER) {
   runtimeFlags.savedSkinIndex = storedSkin;
 }
 
-function probeAudioAutoplay() {
-  if (!IS_BROWSER || IS_MOBILE) {
+function getInitialAudioAutoplayStatus() {
+  if (!IS_BROWSER) {
     return { isAuthorized: false, state: 'suspended', requiresUserGesture: true };
   }
-  const AudioCtx = window.AudioContext || window.webkitAudioContext;
-  if (!AudioCtx) {
+  const hasAudioApi = Boolean(window.AudioContext || window.webkitAudioContext);
+  if (!hasAudioApi) {
     return { isAuthorized: false, state: 'unsupported', requiresUserGesture: false };
   }
-  const ctx = new AudioCtx();
-  try {
-    const result = {
-      isAuthorized: ctx.state === 'running',
-      state: ctx.state,
-      requiresUserGesture: ctx.state === 'suspended',
-    };
-    ctx.close();
-    return result;
-  } catch (error) {
-    try {
-      ctx.close();
-    } catch (closeErr) {
-      console.debug('[env] AudioContext close during autoplay probe failed:', closeErr);
-    }
-    return {
-      isAuthorized: false,
-      state: 'unsupported',
-      requiresUserGesture: false,
-      error: error.message,
-    };
-  }
+  // 不在模块加载期提前实例化 AudioContext，遵循浏览器自动播放策略，等待首次用户交互再按需创建
+  return { isAuthorized: false, state: 'suspended', requiresUserGesture: true };
 }
 
-export const audioAutoplayStatus = probeAudioAutoplay();
+export const audioAutoplayStatus = getInitialAudioAutoplayStatus();
 runtimeFlags.soundEnabled = audioAutoplayStatus.requiresUserGesture === false;
 
 let resolveAudioPromise = null;

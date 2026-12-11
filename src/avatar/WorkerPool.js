@@ -187,8 +187,10 @@ export class WorkerPool {
     this.jobs.push(job);
     const worker = await this.waitForAnAvailableWorker();
     if (job.end) {
-      worker.busy = false;
-      this.triggerNext(worker);
+      if (!worker.terminated) {
+        worker.busy = false;
+        this._dispatchNextWaiter();
+      }
       return;
     }
     this.nextJob(job, worker, transferables);
@@ -258,13 +260,17 @@ export class WorkerPool {
   }
 
   triggerNext(worker) {
+    const finishedJob = worker.job;
     this._clearJobHandlers(worker);
     const delay = WEB_WORKER_DELAY || 16;
     setTimeout(() => {
-      if (worker.job) {
+      if (worker.job && worker.job !== finishedJob) {
+        return;
+      }
+      if (finishedJob && worker.job === finishedJob) {
         this.activeJobs = Math.max(0, this.activeJobs - 1);
-        worker.job.cb = null;
-        worker.job.end = true;
+        finishedJob.cb = null;
+        finishedJob.end = true;
         worker.job = null;
       }
       worker.datUrl = null;

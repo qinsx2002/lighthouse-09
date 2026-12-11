@@ -42,24 +42,34 @@ export const Events = Object.freeze({
   NIGHTCLUB_TOGGLE: 'nightclub_toggle',
 });
 
+// Copy-on-Write 事件总线：热路径 emit() 零数组分配，仅在派发途中发生变更时复制列表
 export class EventEmitter {
   constructor() {
     this._events = Object.create(null);
+    this._dispatching = Object.create(null);
+  }
+
+  _ensureWritableList(event) {
+    let list = this._events[event];
+    if (!list) {
+      list = [];
+      this._events[event] = list;
+      return list;
+    }
+    if (this._dispatching[event] > 0) {
+      list = list.slice();
+      this._events[event] = list;
+    }
+    return list;
   }
 
   on(event, listener) {
-    if (!this._events[event]) {
-      this._events[event] = [];
-    }
-    this._events[event].push(listener);
+    this._ensureWritableList(event).push(listener);
     return this;
   }
 
   on_prior(event, listener) {
-    if (!this._events[event]) {
-      this._events[event] = [];
-    }
-    this._events[event].unshift(listener);
+    this._ensureWritableList(event).unshift(listener);
     return this;
   }
 
@@ -77,14 +87,17 @@ export class EventEmitter {
   }
 
   off(event, listener) {
-    const list = this._events[event];
-    if (!list) return this;
-    const idx = list.findIndex((fn) => fn === listener || fn._original === listener);
-    if (idx !== -1) {
-      list.splice(idx, 1);
-      if (list.length === 0) {
-        delete this._events[event];
-      }
+    const current = this._events[event];
+    if (!current) return this;
+    const idx = current.findIndex((fn) => fn === listener || fn._original === listener);
+    if (idx === -1) return this;
+
+    const list = this._dispatching[event] > 0 ? current.slice() : current;
+    list.splice(idx, 1);
+    if (list.length === 0) {
+      delete this._events[event];
+    } else {
+      this._events[event] = list;
     }
     return this;
   }
@@ -96,9 +109,19 @@ export class EventEmitter {
   emit(event, ...args) {
     const list = this._events[event];
     if (!list || list.length === 0) return false;
-    const snapshot = list.slice();
-    for (let i = 0; i < snapshot.length; i++) {
-      snapshot[i](...args);
+
+    const depth = (this._dispatching[event] || 0) + 1;
+    this._dispatching[event] = depth;
+    try {
+      for (let i = 0; i < list.length; i++) {
+        list[i](...args);
+      }
+    } finally {
+      if (depth === 1) {
+        delete this._dispatching[event];
+      } else {
+        this._dispatching[event] = depth - 1;
+      }
     }
     return true;
   }

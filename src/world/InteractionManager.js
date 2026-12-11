@@ -303,12 +303,19 @@ class InteractionManager extends Object3D {
   }
 
   async preload() {
+    if (this._preloadPromise) return this._preloadPromise;
     const asset = IS_MOBILE ? UI_ATLAS_PATHS.mobile : UI_ATLAS_PATHS.desktop;
-    this.uiTexture = await assetLoader.loadTextureAsync(asset.ui);
-    this.uiTexture.colorSpace = SRGBColorSpace;
-    this.uiTexture.generateMipmaps = false;
-    this.uiTexture.flipY = false;
-    this.uiJson = await assetLoader.loadJson(asset.json);
+    this._preloadPromise = Promise.all([
+      assetLoader.loadTextureAsync(asset.ui),
+      assetLoader.loadJson(asset.json),
+    ]).then(([tex, json]) => {
+      tex.colorSpace = SRGBColorSpace;
+      tex.generateMipmaps = false;
+      tex.flipY = false;
+      this.uiTexture = tex;
+      this.uiJson = json;
+    });
+    return this._preloadPromise;
   }
 
   get(options = {}) {

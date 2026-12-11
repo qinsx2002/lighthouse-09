@@ -50,7 +50,16 @@
     <link rel="icon" type="image/png" sizes="192x192" href="/favicons/android-chrome-192x192.png" />
     <link rel="icon" type="image/png" sizes="512x512" href="/favicons/android-chrome-512x512.png" />
 
-    <link rel="stylesheet" href="https://use.typekit.net/twe8lcf.css" />
+    <link rel="preconnect" href="https://use.typekit.net" crossorigin />
+    <link
+      rel="preload"
+      as="style"
+      href="https://use.typekit.net/twe8lcf.css"
+      onload="this.onload=null;this.rel='stylesheet'"
+    />
+    <noscript>
+      <link rel="stylesheet" href="https://use.typekit.net/twe8lcf.css" />
+    </noscript>
   </head>
 
   <body>

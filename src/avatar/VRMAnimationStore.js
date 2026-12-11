@@ -1,13 +1,28 @@
-import animData from '../data/vrmAnimations.json';
 import { EventEmitter } from '../config/events.js';
 
 class VRMAnimationStore extends EventEmitter {
   constructor() {
     super();
     this._jsonCache = {};
+    this._rawAnimData = null;
+    this._loadPromise = null;
     this._anims = null;
     this._animMap = {};
-    this.setAnimationJSON(animData.clips);
+  }
+
+  async ensureLoaded() {
+    if (this._anims != null) {
+      return this._anims;
+    }
+    if (this._loadPromise == null) {
+      this._loadPromise = import('../data/vrmAnimations.json').then((mod) => {
+        this._rawAnimData = mod.default || mod;
+        const packed = this.loadPacked(this._rawAnimData.emotes);
+        this.setAnimationJSON(packed.anims);
+        return this._anims;
+      });
+    }
+    return this._loadPromise;
   }
 
   setAnimationJSON(map) {
@@ -22,17 +37,20 @@ class VRMAnimationStore extends EventEmitter {
 
   get animations() {
     if (this._anims == null) {
-      throw new Error('VRMAnimationStore: animation JSON not set');
+      throw new Error('VRMAnimationStore: animation JSON not loaded yet. Call ensureLoaded() first.');
     }
     return this._anims;
   }
 
   loadDefault() {
-    return this.loadPacked(animData.emotes);
+    if (!this._rawAnimData) {
+      throw new Error('VRMAnimationStore: call ensureLoaded() before loadDefault().');
+    }
+    return this.loadPacked(this._rawAnimData.emotes);
   }
 
   loadPacked(emotes) {
-    const clips = animData.clips;
+    const clips = this._rawAnimData.clips;
     const anims = {};
     Object.keys(clips).forEach((key) => {
       if (emotes[key]) {
